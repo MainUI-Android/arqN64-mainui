@@ -1209,12 +1209,22 @@ static void describeInput(void) {
 		{ RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X, "C Buttons X" },
 		{ RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y, "C Buttons Y" },
 	};
-	enum { CONTROLS = sizeof(controls) / sizeof(*controls) };
-	static struct retro_input_descriptor descriptors[4 * CONTROLS + 1];
+	// Player 1's buttons that aren't an N64 controller's but that the core reads, named so RetroArch's
+	// Controls menu can remap them too: Control Swap Hotkeys, the Pak Manager and the Cheat Cartridge Button.
+	static const struct retro_input_descriptor hotkeys[] = {
+		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT, "Control Swap Hotkey / Pak Import" },
+		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L3, "Control Swap Hotkey / Cheat Button" },
+		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R3, "Control Swap Hotkey / Cheat Button" },
+	};
+	enum { CONTROLS = sizeof(controls) / sizeof(*controls), HOTKEYS = sizeof(hotkeys) / sizeof(*hotkeys) };
+	static struct retro_input_descriptor descriptors[4 * CONTROLS + HOTKEYS + 1];
 	for (unsigned port = 0; port < 4; ++port) {
 		for (unsigned i = 0; i < CONTROLS; ++i) {
 			descriptors[port * CONTROLS + i] = (struct retro_input_descriptor) { port, controls[i].device, controls[i].index, controls[i].id, controls[i].name };
 		}
+	}
+	for (unsigned i = 0; i < HOTKEYS; ++i) {
+		descriptors[4 * CONTROLS + i] = hotkeys[i];
 	}
 	environment(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, descriptors);
 	static const struct retro_controller_description types[] = {
