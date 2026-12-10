@@ -6,10 +6,12 @@ Changed for arqN64: RDRAM is big-endian bytes, so DRAM goes through the accessor
 (dram_r*/dram_w*, and dram_load_swapped16 where mupen64plus copied raw word-swapped memory); the
 task's DMEM is copied into hle_t as host-order words; hle_internal.h keeps only what audio uses;
 audio_hle.c holds the task detection from hle.c and the glue. Graphics, JPEG and other tasks are
-not here (hle.c in src/ does graphics), except the video microcodes in re2.c and hvqm.c (graphics
-tasks with no display list; from mupen64plus-rsp-hle at 8a7a472a7172eb2c8725b305eae26818ed7b51a2;
-hvqm.c's check of the SP status, which hle_t doesn't keep, left out). musyx.c keeps its sample copies
-and reads inside its buffers, as DMEM would keep them: stray voice data overran the stack.
+not here (hle.c in src/ does graphics), except the video microcodes in video_frames.c and hvqm.c
+(graphics tasks with no display list; from mupen64plus-rsp-hle at
+8a7a472a7172eb2c8725b305eae26818ed7b51a2; hvqm.c's check of the SP status, which hle_t doesn't keep,
+left out). musyx.c keeps its sample copies and reads inside its buffers, as DMEM would keep them:
+stray voice data overran the stack. A file and the functions named after games have neutral names:
+each audio microcode variant is named for the signature word that picks it in audio_hle.c.
 
 N64AUDIOCHECK=1 with mle or lle accuracy compares each audio or video task run here with the
 microcode's.

@@ -307,11 +307,10 @@ Code taken from other projects, each under its own license (see License):
 
 - **paraLLEl-RDP** (Themaister, MIT, `LICENSES/paraLLEl-RDP.txt`): how the RDP's rasterization,
   dither and texture sampling work.
-- **GLideN64** (Sergey Lipskiy and contributors, GPL-2.0): some HLE microcode details (F3DAM's
-  texture coordinates).
 - **mupen64plus-rsp-hle** (GPL-2.0-or-later): the audio HLE, in `src/audio_hle/`.
 - **ares**, as forked by Nekokabu (ares team, Near et al, ISC): the RDP's command times
-  (`src/rdp_timing.h`) and the model around them.
+  (`src/rdp_timing.h`) and the model around them; the cartridges with a 16 Kbit EEPROM
+  (`src/carts.c`), from its game database.
 - **Inter** (The Inter Project Authors, OFL-1.1): the Controller Pak Manager's font, Arqulators' (`arqulators/app/fonts`).
 - **glslang** (Khronos Group and contributors, BSD-3-Clause and others,
   `arqulators/deps/glslang/LICENSE.txt`): compiles the Vulkan renderer's shaders, the parts the build
@@ -321,20 +320,16 @@ Code taken from other projects, each under its own license (see License):
   RetroArch's `libretro_vulkan.h` (MIT), in `arqulators/libretro/vulkan/`.
 
 Read for how the hardware behaves, without code taken: **Angrylion's RDP**, the **cxd4** RSP and
-**n64brew**; the cheat cartridges' logic chip from **RWeick's and Jhynjhiruu's LZ9FC17
-reconstruction** (REF1329-N64-Gameshark-Clone) and **Parasyte**'s register notes. Test ROMs: Dillon's n64-tests, pdrome's timing ROM, Peter Lemon's suites, HailToDodongo's snapper64, and homebrew
-by rasky, meeq and others.
-
-## AI assistance
-
-arqN64 was written with heavy use of an AI coding assistant, Anthropic's Claude (through Claude
-Code). Most of the code, comments and documentation were drafted by it at Magnominus's direction. He
-chose what to build and decides what goes in. Each change was tested on his PCs and handhelds first,
-and the accuracy and speed claims here come from those tests, not from the assistant's word.
+**n64brew**; **GLideN64** for the less common graphics microcodes, which `src/hle/` runs from a
+behaviour description written from it (`docs/notes/hle-microcodes.md`,
+`docs/notes/hle-clean-room.md`); the 64DD's disk layout from **Nintendo's 64DD Programming Manual**
+and **LuigiBlood's 64DD wiki**; the cheat cartridges' logic chip from **RWeick's and Jhynjhiruu's
+LZ9FC17 reconstruction** (REF1329-N64-Gameshark-Clone) and **Parasyte**'s register notes. Test ROMs:
+Dillon's n64-tests, pdrome's timing ROM, Peter Lemon's suites, HailToDodongo's snapper64, and
+homebrew by rasky, meeq and others.
 
 ## License
 
 Licensed under the GNU General Public License, version 2 or (at your option) any later version
-(`LICENSE`). GLideN64's code is GPL-2.0 only, so a build of arqN64 as a whole is under GPL-2.0.
-Parts from other projects keep their own notices in their files (see Credits); `src/audio_hle/`
-has its own `LICENSES`.
+(`LICENSE`). Parts from other projects keep their own notices in their files (see Credits);
+`src/audio_hle/` has its own `LICENSES`.

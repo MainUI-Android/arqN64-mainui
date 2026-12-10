@@ -265,7 +265,7 @@ static void MP3(struct hle_t* hle, uint32_t w1, uint32_t w2)
 
 static void OVERLOAD(struct hle_t* hle, uint32_t w1, uint32_t w2)
 {
-    /* Overload distortion effect for Conker's Bad Fur Day */
+    /* Overload distortion effect for a 2001 3D platformer */
     uint16_t dmem = (w1 & 0xfff) + NAUDIO_MAIN;
     int16_t gain = (int16_t)(uint16_t)w2;
     uint16_t attenuation = w2 >> 16;
@@ -287,7 +287,7 @@ void alist_process_naudio(struct hle_t* hle)
     rsp_break(hle, SP_STATUS_TASKDONE);
 }
 
-void alist_process_naudio_bk(struct hle_t* hle)
+void alist_process_naudio_00001280(struct hle_t* hle)
 {
     /* TODO: see what differs from alist_process_naudio */
     static const acmd_callback_t ABI[0x10] = {
@@ -301,7 +301,7 @@ void alist_process_naudio_bk(struct hle_t* hle)
     rsp_break(hle, SP_STATUS_TASKDONE);
 }
 
-void alist_process_naudio_dk(struct hle_t* hle)
+void alist_process_naudio_1c58126c(struct hle_t* hle)
 {
     /* TODO: see what differs from alist_process_naudio */
     static const acmd_callback_t ABI[0x10] = {
@@ -328,18 +328,18 @@ void alist_process_naudio_mp3(struct hle_t* hle)
     rsp_break(hle, SP_STATUS_TASKDONE);
 }
 
-void alist_process_naudio_cbfd(struct hle_t* hle)
+void alist_process_naudio_1ab0140c(struct hle_t* hle)
 {
     /* What differs from alist_process_naudio_mp3?
      *
-     * JoshW: It appears that despite being a newer game, CBFD appears to have a slightly older ucode version
-     * compared to JFG, B.T. et al.
+     * JoshW: It appears that despite being a newer game, the 2001 platformer appears to have a slightly older
+     * ucode version compared to a 1999 shooter, a 2000 platformer et al.
      * For naudio_mp3, the functions DMEM parameters have an additional protective AND on them
      * (basically dmem & 0xffff).
      * But there are minor differences are in the RESAMPLE and ENVMIXER functions.
      * I don't think it is making any noticeable difference, as it could be just a simplification of the logic.
      *
-     * bsmiles32: The only difference I could remember between mp3 and cbfd variants is in the MP3ADDY command.
+     * bsmiles32: The only difference I could remember between mp3 and this variant is in the MP3ADDY command.
      * And the MP3 overlay is also different.
      */
     static const acmd_callback_t ABI[0x10] = {

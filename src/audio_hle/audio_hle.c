@@ -52,40 +52,40 @@ static ucode_func_t try_audio_task_detection(struct hle_t* hle)
             {
             case 0x1e24138c: /* audio ABI (most common) */
                 return &alist_process_audio;
-            case 0x1dc8138c: /* GoldenEye */
-                return &alist_process_audio_ge;
-            case 0x1e3c1390: /* BlastCorp, DiddyKongRacing */
-                return &alist_process_audio_bc;
+            case 0x1dc8138c: /* a 1997 first-person spy shooter */
+                return &alist_process_audio_1dc8138c;
+            case 0x1e3c1390: /* a 1997 demolition game, a 1997 kart racer */
+                return &alist_process_audio_1e3c1390;
             }
         } else {
             v = dram_r32(hle, ucode_data + 0x10);
             switch(v)
             {
-            case 0x11181350: /* MarioKart, WaveRace (E) */
-                return &alist_process_nead_mk;
-            case 0x111812e0: /* StarFox (J) */
-                return &alist_process_nead_sfj;
-            case 0x110412ac: /* WaveRace (J RevB) */
-                return &alist_process_nead_wrjb;
-            case 0x110412cc: /* StarFox/LylatWars (except J) */
-                return &alist_process_nead_sf;
-            case 0x1cd01250: /* FZeroX */
-                return &alist_process_nead_fz;
-            case 0x1f08122c: /* YoshisStory */
-                return &alist_process_nead_ys;
-            case 0x1f38122c: /* 1080 Snowboarding */
-                return &alist_process_nead_1080;
-            case 0x1f681230: /* Zelda OoT / Zelda MM (J, J RevA) */
-                return &alist_process_nead_oot;
-            case 0x1f801250: /* Zelda MM (except J, J RevA, E Beta), PokemonStadium 2 */
-                return &alist_process_nead_mm;
-            case 0x109411f8: /* Zelda MM (E Beta) */
-                return &alist_process_nead_mmb;
-            case 0x1eac11b8: /* AnimalCrossing */
-                return &alist_process_nead_ac;
-            case 0x00010010: /* MusyX v2 (IndianaJones, BattleForNaboo) */
+            case 0x11181350: /* a 1996 kart racer, a 1996 jet-ski racer (E) */
+                return &alist_process_nead_11181350;
+            case 0x111812e0: /* a 1997 space shooter (J) */
+                return &alist_process_nead_111812e0;
+            case 0x110412ac: /* the 1996 jet-ski racer (J RevB) */
+                return &alist_process_nead_110412ac;
+            case 0x110412cc: /* the 1997 space shooter (except J) */
+                return &alist_process_nead_110412cc;
+            case 0x1cd01250: /* a 1998 futuristic racer */
+                return &alist_process_nead_1cd01250;
+            case 0x1f08122c: /* a 1997 side-scrolling platformer */
+                return &alist_process_nead_1f08122c;
+            case 0x1f38122c: /* a 1998 snowboarding game */
+                return &alist_process_nead_1f38122c;
+            case 0x1f681230: /* a 1998 action adventure / its 2000 sequel (J, J RevA) */
+                return &alist_process_nead_1f681230;
+            case 0x1f801250: /* the sequel (except J, J RevA, E Beta), a 2000 turn-based battler */
+                return &alist_process_nead_1f801250;
+            case 0x109411f8: /* the sequel (E Beta) */
+                return &alist_process_nead_109411f8;
+            case 0x1eac11b8: /* a 2001 life simulation game */
+                return &alist_process_nead_1eac11b8;
+            case 0x00010010: /* MusyX v2 (two 2000 action games) */
                 return &musyx_v2_task;
-            /* arqN64: Mario Artist Talent Studio and FZeroX Expansion run on the RSP. */
+            /* arqN64: a 64DD movie maker and the futuristic racer's 64DD expansion run on the RSP. */
             }
         }
     } else {
@@ -93,27 +93,26 @@ static ucode_func_t try_audio_task_detection(struct hle_t* hle)
         switch(v)
         {
         case 0x00000001: /* MusyX v1
-            RogueSquadron, ResidentEvil2, PolarisSnoCross,
-            TheWorldIsNotEnough, RugratsInParis, NBAShowTime,
-            HydroThunder, Tarzan, GauntletLegend, Rush2049 */
+            ten games from 1998 to 2000: racers, shooters,
+            sports and action games */
             return &musyx_v1_task;
         case 0x0000127c: /* naudio (many games) */
             return &alist_process_naudio;
-        case 0x00001280: /* BanjoKazooie */
-            return &alist_process_naudio_bk;
-        case 0x1c58126c: /* DonkeyKong */
-            return &alist_process_naudio_dk;
-        case 0x1ae8143c: /* BanjoTooie, JetForceGemini, MickeySpeedWayUSA, PerfectDark */
+        case 0x00001280: /* a 1998 3D platformer */
+            return &alist_process_naudio_00001280;
+        case 0x1c58126c: /* a 1999 3D platformer */
+            return &alist_process_naudio_1c58126c;
+        case 0x1ae8143c: /* four 1999-2000 games: a platformer, two shooters, a kart racer */
             return &alist_process_naudio_mp3;
-        case 0x1ab0140c: /* ConkerBadFurDay */
-            return &alist_process_naudio_cbfd;
+        case 0x1ab0140c: /* a 2001 3D platformer */
+            return &alist_process_naudio_1ab0140c;
         }
     }
 
     return NULL;
 }
 
-/* arqN64: the video microcodes of re2.c and hvqm.c (graphics tasks), from hle.c's
+/* arqN64: the video microcodes of video_frames.c and hvqm.c (graphics tasks), from hle.c's
  * try_normal_task_detection. */
 static ucode_func_t try_video_task_detection(struct hle_t* hle)
 {
@@ -123,7 +122,7 @@ static ucode_func_t try_video_task_detection(struct hle_t* hle)
     for (uint32_t i = 0; i < 256; ++i)
         sum += dram_r8(hle, ucode + i);
 
-    /* Resident Evil 2 */
+    /* a 1999 survival horror game */
     switch (sum) {
 
     case 0x450f:
@@ -151,7 +150,7 @@ static ucode_func_t try_video_task_detection(struct hle_t* hle)
     return NULL;
 }
 
-/* The audio task in DMEM (type 2), or a graphics task of re2.c's or hvqm.c's, run on dram when its microcode is
+/* The audio task in DMEM (type 2), or a graphics task of video_frames.c's or hvqm.c's, run on dram when its microcode is
  * known: the cycles its microcode takes. 0 leaves it alone. */
 static uint64_t audioHleRun(struct N64* n, uint8_t* dram)
 {

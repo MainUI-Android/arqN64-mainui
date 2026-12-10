@@ -95,7 +95,7 @@ The score is the mean difference of 64x48 thumbnails (0-255) between our picture
 - YUV and LZ video demos: partly.
 - PI interrupt status after clear (last line of the PI DMA test).
 - COP0 Cause.CE starts at 3 on hardware; ours starts at 0.
-- Homebrew that only ran on emulators: 1964 Demo (unaligned word stores), Dexanoid (FPU use with CU1 off).
+- Homebrew that only ran on emulators: a demo (unaligned word stores), a breakout game (FPU use with CU1 off).
 
 ## Not run
 
@@ -104,4 +104,4 @@ The score is the mean difference of 64x48 thumbnails (0-255) between our picture
 
 ## Games (first 30 s, batches of 10)
 
-Batches 1-16 (160 ROMs) and the hard 10, compared with the reference at 5 s steps. With this commit the hard 10 all render; batch 3 is 7/10 (AeroFighters EU/USA title logo drawn huge, AeroGauge USA black), BattleTanx USA still hangs at boot (it needs the PIF boot time before IPL3, not modelled).
+Batches 1-16 (160 ROMs) and the hard 10, compared with the reference at 5 s steps. With this commit the hard 10 all render; batch 3 is 7/10 (a 1997 air combat game's EU/USA title logo drawn huge, a 1997 hover racer's USA release black), a 1998 tank combat game's USA release still hangs at boot (it needs the PIF boot time before IPL3, not modelled).

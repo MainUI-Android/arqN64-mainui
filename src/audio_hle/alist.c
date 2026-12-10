@@ -415,7 +415,7 @@ void alist_envmix_exp(
     dram_store_swapped16(hle, address, save_buffer, sizeof(save_buffer) / 2);
 }
 
-void alist_envmix_ge(
+void alist_envmix_1dc8138c(
         struct hle_t* hle,
         bool init,
         bool aux,

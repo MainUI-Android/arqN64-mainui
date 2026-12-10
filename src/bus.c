@@ -406,8 +406,8 @@ static void piDma(struct N64* n, uint32_t len, bool toRdram) {
 	uint64_t rcp = piDmaCycles(n, cart, len);
 	// Emulators that hacks were made on finish a DMA in a quarter cycle a byte (mle accuracy). The
 	// PI's timings count the RCP's cycles, so it overclocks with the RSP (the 6105 boot's RSP gives
-	// up waiting for the boot's DMA after so many of its own cycles: Donkey Kong 64). A cheat
-	// cartridge's menu needs the hardware's time for its boot, up to its first SI DMA.
+	// up waiting for the boot's DMA after so many of its own cycles: a 1999 3D platformer's boot). A
+	// cheat cartridge's menu needs the hardware's time for its boot, up to its first SI DMA.
 	bool const hardware = n->hardwarePi || (n->cheat.flash && !n->stats.siDmas);
 	n->pi.busyUntil = n->cycles + (n->compat && !hardware ? len / 4 + 1 : rcp * 3 / 2);
 	n64Event(n, n->pi.busyUntil);
@@ -429,12 +429,12 @@ static void siDma(struct N64* n, bool toPif) {
 		pifRead(n);
 		// The data reaches RDRAM as the transfer ends (n64.c): libultra invalidates the buffer's cache
 		// lines just after starting the read, and a partial line written back then is overwritten
-		// (Madden Football 64's buffer starts mid-line).
+		// (a 1997 American football game's buffer starts mid-line).
 		n->si.status |= SI_TO_RDRAM;
 	}
 	// The PIF takes a while to run the commands; the interrupt comes when the transfer is done. Like
-	// the PI it overclocks with the RCP: Tetris 64 starts the next DMA after so much CPU work, and the
-	// SI refuses it while busy.
+	// the PI it overclocks with the RCP: a 1998 falling-block puzzle game starts the next DMA after so
+	// much CPU work, and the SI refuses it while busy.
 	n->si.status |= 1;
 	n->si.busyUntil = n->cycles + (n->compat || n->quickSi ? SI_DMA_CYCLES : rcp * 3 / 2);
 	n64Event(n, n->si.busyUntil);
@@ -552,9 +552,9 @@ uint32_t busRead32(struct N64* n, uint32_t addr) {
 			return n->dp.status | 0x80;
 		case 0x10:
 		{
-			// The RSP reads it at its own time (OoT's boot microcode uses it after the clear). It
-			// stops at its largest value (Majora's Mask's boot microcode, read every task, never
-			// sees a low 7 bits of zero).
+			// The RSP reads it at its own time (a 1998 action adventure's boot microcode uses it after
+			// the clear). It stops at its largest value (the boot microcode of that game's 2000
+			// sequel, read every task, never sees a low 7 bits of zero).
 			uint64_t t = rcpNow(n) - n->dp.clockBase;
 			return t > 0xFFFFFF ? 0xFFFFFF : (uint32_t) t;
 		}
@@ -619,7 +619,7 @@ uint32_t busRead32(struct N64* n, uint32_t addr) {
 		// after a power-on: device numbering and current calibration of each chip. That takes
 		// about 97 ms (the 6102 boot code's in ares, which runs it); it's spent here, at the boot
 		// code's first look at RI_SELECT. Games time their start from the Count the boot code zeroes
-		// just before (BattleTanx and a cheat cartridge's menu need the time).
+		// just before (a 1998 tank combat game and a cheat cartridge's menu need the time).
 		if ((addr & 0x1F) == 0x0C && n->coldBoot) {
 			n->coldBoot = false;
 			n->cpu.stall += RDRAM_INIT_CYCLES;

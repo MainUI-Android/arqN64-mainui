@@ -305,7 +305,7 @@ vec3 rgbIn(int which, int sel) {
 		return vec3(0.0);
 	}
 	if (which == 0 && sel == 7) return noise();
-	// K4 from the color conversion (used for Conker's mouth)
+	// K4 from the color conversion (used for the hero's mouth in a 2001 3D platformer)
 	if (which == 1 && sel == 7) return vec3(u.k.x);
 	return (which == 0 || which == 3) && sel == 6 ? vec3(1.0) : vec3(0.0);
 }
@@ -589,7 +589,7 @@ void main() {
 		if ((modes & 0x8000000u) != 0u) combined.a = 1.0;
 	}
 	// The alpha compare. Copy mode drops texels with no alpha, and the other modes drop pixels below the
-	// blend alpha or noise (Mission: Impossible's static). The coverage model does it further down.
+	// blend alpha or noise (a 1998 spy action game's static). The coverage model does it further down.
 	if ((modes & 4u) != 0u && (!coverOn || cycleType == 2)) {
 		if (cycleType == 2 ? combined.a == 0.0 : compareNoise() ? combined.a * 255.0 < float(pixelNoise(6u) & 255u) : combined.a < u.blend.a) discard;
 	}

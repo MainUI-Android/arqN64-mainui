@@ -33,12 +33,12 @@ else()
 	set(JIT_SOURCES src/jit/nojit.c)
 endif()
 
-add_library(n64 STATIC src/n64.c src/blocks.c ${JIT_SOURCES} src/cpu.c src/fpu.c src/fpu_fast.c src/bus.c src/pif.c src/rsp.c src/rsp_vu.c src/rspthread.c src/rdp.c src/hle.c src/gles.c src/glr.c src/carts.c src/cheatcart.c src/gbcart.c src/dd.c src/state.c src/cheats.c
+add_library(n64 STATIC src/n64.c src/blocks.c ${JIT_SOURCES} src/cpu.c src/fpu.c src/fpu_fast.c src/bus.c src/pif.c src/rsp.c src/rsp_vu.c src/rspthread.c src/rdp.c src/hle.c src/hle/f5a.c src/hle/f5b.c src/hle/turbo3d.c src/hle/zsort.c src/hle/variants.c src/gles.c src/glr.c src/carts.c src/cheatcart.c src/gbcart.c src/dd.c src/state.c src/cheats.c
 	src/audio_hle/audio_hle.c src/audio_hle/alist.c src/audio_hle/alist_audio.c src/audio_hle/alist_naudio.c src/audio_hle/alist_nead.c
-	src/audio_hle/audio.c src/audio_hle/memory.c src/audio_hle/mp3.c src/audio_hle/musyx.c src/audio_hle/re2.c src/audio_hle/hvqm.c)
+	src/audio_hle/audio.c src/audio_hle/memory.c src/audio_hle/mp3.c src/audio_hle/musyx.c src/audio_hle/video_frames.c src/audio_hle/hvqm.c)
 # The audio HLE stores words into halfword arrays through casts, as mupen64plus does.
 set_source_files_properties(src/audio_hle/alist.c src/audio_hle/alist_audio.c src/audio_hle/alist_naudio.c src/audio_hle/alist_nead.c
-	src/audio_hle/audio.c src/audio_hle/memory.c src/audio_hle/mp3.c src/audio_hle/musyx.c src/audio_hle/re2.c src/audio_hle/hvqm.c src/audio_hle/audio_hle.c
+	src/audio_hle/audio.c src/audio_hle/memory.c src/audio_hle/mp3.c src/audio_hle/musyx.c src/audio_hle/video_frames.c src/audio_hle/hvqm.c src/audio_hle/audio_hle.c
 	PROPERTIES COMPILE_OPTIONS -fno-strict-aliasing)
 target_include_directories(n64 PUBLIC src)
 find_package(Threads REQUIRED)

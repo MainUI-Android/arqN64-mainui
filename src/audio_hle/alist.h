@@ -55,7 +55,7 @@ void alist_envmix_exp(
         const int32_t *rate,
         uint32_t address);
 
-void alist_envmix_ge(
+void alist_envmix_1dc8138c(
         struct hle_t* hle,
         bool init,
         bool aux,

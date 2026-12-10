@@ -171,10 +171,10 @@ struct Glr {
 	bool depthImage;
 	// The depth image at zAddr, as last drawn (zWidth pixels a row, zRows rows; zBytes the most it has
 	// covered): what the RDP's rectangles, the CPU or a DMA wrote there since the GPU's depth took it
-	// (zLo to zHi, Resident Evil 2's backgrounds, which it writes at another width) goes into the GPU's
-	// depth before the next draw that reads or writes depth, at that draw's width. Its pages are marked
-	// so that writes there are caught (marked again after each picture, zMark). zTexture is the texture
-	// the depth is uploaded through.
+	// (zLo to zHi, a 1999 survival horror game's backgrounds, which it writes at another width) goes
+	// into the GPU's depth before the next draw that reads or writes depth, at that draw's width. Its
+	// pages are marked so that writes there are caught (marked again after each picture, zMark).
+	// zTexture is the texture the depth is uploaded through.
 	bool zPending, zMark;
 	uint32_t zAddr, zWidth, zBytes, zLo, zHi;
 	// The depth images draws last read or wrote depth in, the width they did at and the field they
@@ -435,8 +435,8 @@ static void vertexState(struct GfxState* s) {
 // Whether a key's blender in the shader (with FETCH) reads the image's pixel, that is, uses memory as P
 // or M in a cycle it runs. Most don't, since an opaque surface just passes on what it combined. Their
 // pipelines are made without rasterization order, which on a tiler drawing straight to memory makes each
-// primitive wait for the ones it overlaps. On Turnip at 2x, OoT ran much slower that way than without
-// fetch.
+// primitive wait for the ones it overlaps. On Turnip at 2x, a 1998 action adventure ran much slower
+// that way than without fetch.
 // With the coverage model, image read reads the image's coverage, and memory is read as M where an
 // antialiased edge blends or color on coverage writes it.
 static bool readsMemory(uint32_t modes, uint32_t flags) {
@@ -1299,8 +1299,8 @@ static bool drawState(struct N64* n, struct Glr* g, struct RDP* r, bool textured
 		}
 	} else {
 		// With coverage times alpha and either antialiasing or colour only where the coverage wraps (over
-		// a pixel already fully covered), a pixel with no coverage left gets nothing written (Conker's
-		// iris).
+		// a pixel already fully covered), a pixel with no coverage left gets nothing written (a 2001 3D
+		// platformer's iris wipe).
 		if (r->cvgTimesAlpha && (r->antialias || r->colorOnCvg)) {
 			modes |= MODE_CVG_ALPHA;
 		}
@@ -1360,7 +1360,7 @@ static bool drawState(struct N64* n, struct Glr* g, struct RDP* r, bool textured
 	s.depthWrite = depth && r->zUpdate;
 	s.decal = s.depthTest && r->zMode == 3;
 	// Outside decal mode a covered pixel passes only what is in front of it (no second pass over
-	// one's own shadow, NFL Quarterback Club 99).
+	// one's own shadow, a 1998 American football game).
 	s.depthLess = s.depthTest && r->zMode != 3;
 	if (g->depthImage) {
 		s.depthOnly = s.depthWrite = true;
@@ -1688,7 +1688,7 @@ static bool triangle(struct N64* n, struct Glr* g, struct RDP* r, const struct G
 	bool const blends = r->cycleType < 2 && r->forceBlend && ((last[2] == 1) != (last[0] == 1));
 	int const points = g->seal > 0 && !blends && !grow ? sealOutline(q, g->seal, outline) : 0;
 	uint32_t c = q->flags;
-	// Depth from the primitive's needs no depth per corner (NFL Quarterback Club 99's shadows).
+	// Depth from the primitive's needs no depth per corner (a 1998 American football game's shadows).
 	bool z = (c & 1) || (r->zAddr && r->zPrim), tex = c & 2, shade = c & 4, persp = (c >> 16) & 1;
 	// Without texture coefficients the texel is the one at the RDP's S and T for zeros: W of zero
 	// saturates the perspective divide.
@@ -1776,9 +1776,10 @@ static bool triangle(struct N64* n, struct Glr* g, struct RDP* r, const struct G
 // An RDP triangle without the HLE's corners (from a microcode run on the RSP): its outline and the
 // values at its corners found back from the command, as up to four triangles. The command draws
 // between the major edge and the minor one down to the middle, then the low one: a quad when the
-// edges start apart (Madden 64's stadium lights and WinBack's map lines are thin strips). Each
-// attribute is planar from its start on the major edge at the top scanline, along that edge by its
-// edge slope and across by its x slope (hle.c triangle). Returns how many.
+// edges start apart (a 1997 American football game's stadium lights and a 1999 cover-based
+// shooter's map lines are thin strips). Each attribute is planar from its start on the major edge
+// at the top scanline, along that edge by its edge slope and across by its x slope (hle.c
+// triangle). Returns how many.
 static int rawCorners(const struct RDP* r, const uint64_t* w, int op, struct GlrCorners out[4]) {
 	#define FIX(v) ((float) (int32_t) (v) / 65536.0f)
 	#define PART(word, k) ((uint32_t) ((word) >> (48 - 16 * (k))) & 0xFFFF)
@@ -1946,8 +1947,8 @@ static void depthFromRdram(struct N64* n, struct Glr* g, struct RDP* r, bool dep
 	depthUpload(n, g, oneRow ? (int) (from % row / 2) : 0, y0, oneRow ? (int) ((to - 1) % row / 2) + 1 : (int) g->zWidth, y1);
 }
 
-// A rectangle into the depth image (Resident Evil 2 copies its backgrounds' depth there): in RDRAM as
-// the RDP draws it, and into the GPU's depth before the next draw with depth.
+// A rectangle into the depth image (a 1999 survival horror game copies its backgrounds' depth
+// there): in RDRAM as the RDP draws it, and into the GPU's depth before the next draw with depth.
 static void depthRectangle(struct N64* n, struct Glr* g, struct RDP* r, const uint64_t* w, int op) {
 	rdpDrawSoftware(n, r, w, op);
 	int x0, y0, x1, y1;
@@ -1965,8 +1966,8 @@ static void depthRectangle(struct N64* n, struct Glr* g, struct RDP* r, const ui
 	}
 }
 
-// A triangle into the depth image (Pilotwings 64's shadow masks): in RDRAM as the RDP draws it, and
-// into the GPU's depth at the depth it left in the middle.
+// A triangle into the depth image (a 1996 flight game's shadow masks): in RDRAM as the RDP draws it,
+// and into the GPU's depth at the depth it left in the middle.
 static void depthTriangle(struct N64* n, struct Glr* g, struct RDP* r, const uint64_t* w, int op, const struct GlrCorners* q, int count) {
 	rdpDrawSoftware(n, r, w, op);
 	g->depthImage = true, g->fastValid = false;
@@ -2100,9 +2101,9 @@ static void draw(struct N64* n, struct RDP* r, const uint64_t* w, int op) {
 		return;
 	}
 	if (r->colorSize == 1 || readBack(g, r)) {
-		// 8-bit images (masks programs read back, Blast Corps', Conker's), and the few rows of others
-		// the CPU reads back what was drawn in: the RDP's own pixels, after the GPU's rows there go
-		// back, and before targets there load them again.
+		// 8-bit images (masks programs read back, a 1997 demolition game's, a 2001 3D platformer's), and
+		// the few rows of others the CPU reads back what was drawn in: the RDP's own pixels, after the
+		// GPU's rows there go back, and before targets there load them again.
 		uint32_t const lo = r->colorAddr, len = r->colorWidth * (uint32_t) ((r->scissorY1 + 3) >> 2);
 		if (n->rdpPending) {
 			glrSyncRange(n, lo, len);
@@ -2189,10 +2190,10 @@ static void draw(struct N64* n, struct RDP* r, const uint64_t* w, int op) {
 			gfxClearRect(g->device, 0, sx0 * k, sy0 * k, (sx1 - sx0) * k, (sy1 - sy0) * k, color);
 			return;
 		}
-		// Rectangles have the primitive's depth whatever the depth source (Robot Poncots' dimmed scene
-		// behind its HUD, Mahjong Master's text kept in front of what is drawn after it). They cover the
-		// RDP's pixels, from the first one their corners reach into up to the last one before the right
-		// and bottom edges, in whole pixels at any scale.
+		// Rectangles have the primitive's depth whatever the depth source (a Japanese RPG's dimmed scene
+		// behind its HUD, a 1996 mahjong game's text kept in front of what is drawn after it). They
+		// cover the RDP's pixels, from the first one their corners reach into up to the last one before
+		// the right and bottom edges, in whole pixels at any scale.
 		int cx0, cy0, px0, py0, px1, py1;
 		rdpRectBounds(r, c, &cx0, &cy0, &px0, &py0, &px1, &py1);
 		if (px1 < px0 || py1 < py0 || !drawState(n, g, r, false, false, r->zAddr ? 2 : 0, 0, false, false, py0, py1 + 1)) {
@@ -2496,8 +2497,8 @@ void glrField(struct N64* n) {
 	}
 	// Send the field's work to the GPU by ending gfx's turn (FLE's copies then run while the next field
 	// does). Only do it after a field that gave the GPU work. A game that draws a frame every few fields,
-	// like Ocarina of Time, gives the GPU a whole frame's work in one field. A turn for each field would
-	// then wait for that frame's end two fields later (gfx keeps three turns), while a turn for each
+	// like a 1998 action adventure, gives the GPU a whole frame's work in one field. A turn for each field
+	// would then wait for that frame's end two fields later (gfx keeps three turns), while a turn for each
 	// frame waits two frames later. While a target's pass is open (a frame drawn across fields), the turn
 	// ends when the pass does. Ending a turn inside a pass ends the pass and begins it again, which costs
 	// a tiler a load and a store of the target and costs every GPU a wait. After six fields the turn ends
@@ -2706,9 +2707,9 @@ struct Glr* glrCreate(struct N64* n) {
 	g->fetch = caps->framebufferFetch && !(fetch && *fetch == '0');
 	// The coverage model is on by default at the native scale, where it matches the RDP exactly. At
 	// larger scales it is the RDP's coverage as if it drew at that scale, and Adreno takes much longer
-	// for OoT's pictures. Even at native it slows OoT down on Adreno, more on GL than on Vulkan.
-	// Fastest leaves it off. N64_GL_COVERAGE (the core's Edge Coverage option) set to 1 turns it on at any
-	// scale, and 0 turns it off.
+	// for a 1998 action adventure's pictures. Even at native it slows that game down on Adreno, more on
+	// GL than on Vulkan. Fastest leaves it off. N64_GL_COVERAGE (the core's Edge Coverage option) set to 1
+	// turns it on at any scale, and 0 turns it off.
 	const char* coverage = settingOf(n, "N64_GL_COVERAGE");
 	g->cover = g->fetch && (coverage && *coverage ? *coverage != '0' : g->scale == 1 && !n->fle);
 	const char* msaa = settingOf(n, "N64_GL_MSAA");

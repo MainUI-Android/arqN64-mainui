@@ -84,12 +84,12 @@ static void ENVMIXER(struct hle_t* hle, uint32_t w1, uint32_t w2)
             address);
 }
 
-static void ENVMIXER_GE(struct hle_t* hle, uint32_t w1, uint32_t w2)
+static void ENVMIXER_1DC8138C(struct hle_t* hle, uint32_t w1, uint32_t w2)
 {
     uint8_t  flags   = (w1 >> 16);
     uint32_t address = get_address(hle, w2);
 
-    alist_envmix_ge(
+    alist_envmix_1dc8138c(
             hle,
             flags & A_INIT,
             flags & A_AUX,
@@ -281,10 +281,10 @@ void alist_process_audio(struct hle_t* hle)
     rsp_break(hle, SP_STATUS_TASKDONE);
 }
 
-void alist_process_audio_ge(struct hle_t* hle)
+void alist_process_audio_1dc8138c(struct hle_t* hle)
 {
     static const acmd_callback_t ABI[0x10] = {
-        SPNOOP,         ADPCM ,         CLEARBUFF,      ENVMIXER_GE,
+        SPNOOP,         ADPCM ,         CLEARBUFF,      ENVMIXER_1DC8138C,
         LOADBUFF,       RESAMPLE,       SAVEBUFF,       SEGMENT,
         SETBUFF,        SETVOL,         DMEMMOVE,       LOADADPCM,
         MIXER,          INTERLEAVE,     POLEF,          SETLOOP
@@ -295,10 +295,10 @@ void alist_process_audio_ge(struct hle_t* hle)
     rsp_break(hle, SP_STATUS_TASKDONE);
 }
 
-void alist_process_audio_bc(struct hle_t* hle)
+void alist_process_audio_1e3c1390(struct hle_t* hle)
 {
     static const acmd_callback_t ABI[0x10] = {
-        SPNOOP,         ADPCM ,         CLEARBUFF,      ENVMIXER_GE,
+        SPNOOP,         ADPCM ,         CLEARBUFF,      ENVMIXER_1DC8138C,
         LOADBUFF,       RESAMPLE,       SAVEBUFF,       SEGMENT,
         SETBUFF,        SETVOL,         DMEMMOVE,       LOADADPCM,
         MIXER,          INTERLEAVE,     POLEF,          SETLOOP

@@ -41,8 +41,8 @@ struct N64* n64Create(void) {
 		pakFormat(n->paks[i]);
 	}
 	memset(n->flash, 0xFF, sizeof(n->flash));
-	// RDRAM holds noise at power-on, not zeros, and the boot code clears only what it uses. Wayne
-	// Gretzky's 3D Hockey '98 (EU) sends its first audio list empty and gets by on that noise.
+	// RDRAM holds noise at power-on, not zeros, and the boot code clears only what it uses. A 1997
+	// ice hockey game (EU) sends its first audio list empty and gets by on that noise.
 	uint32_t x = 0x2545F491u;
 	for (uint32_t i = 0; i < RDRAM_SIZE; i += 4) {
 		x ^= x << 13;
@@ -246,8 +246,8 @@ static void start(struct N64* n) {
 	rspJitFree(n);
 	++n->rspCodeGen;
 	// The RSP's thread, in HLE, a slice at a time. A longer window holds the RSP back further and
-	// games notice (Perfect Dark draws at 60 frames a second instead of 30 with 4096 cycles in MLE);
-	// MLE's 1024 are too short for the thread to gain.
+	// games notice (a 2000 first-person shooter draws at 60 frames a second instead of 30 with 4096
+	// cycles in MLE); MLE's 1024 are too short for the thread to gain.
 	rspThreadStop(n);
 	const char* rspThread = setting(n, "N64_RSP_THREAD");
 	if (n->accuracy == ACCURACY_HLE && n->slice && rspThread && rspThread[0] == '1') {
@@ -343,7 +343,8 @@ static uint64_t viIntrAt(struct N64* n, uint64_t start) {
 // two step in lockstep.
 // The overclock starts: the times that keep real time move out by the new clock. It waits for the
 // game's first SI DMA, past libultra's osContInit, which waits for half a second from power-on
-// with a timer that an older libultra's other timers keep putting off (Conker, Tetris 64).
+// with a timer that an older libultra's other timers keep putting off (a 2001 3D platformer, a 1998
+// falling-block puzzle game).
 static void overclock(struct N64* n) {
 	uint64_t const now = n->cycles, num = (uint64_t) n->ocWantNum * n->ocDen, den = (uint64_t) n->ocWantDen * n->ocNum;
 	uint32_t const count = cpuCount(n);

@@ -79,8 +79,8 @@ struct alist_audio_t {
 };
 
 void alist_process_audio   (struct hle_t* hle);
-void alist_process_audio_ge(struct hle_t* hle);
-void alist_process_audio_bc(struct hle_t* hle);
+void alist_process_audio_1dc8138c(struct hle_t* hle);
+void alist_process_audio_1e3c1390(struct hle_t* hle);
 
 
 /* audio list ucodes - naudio */
@@ -102,10 +102,10 @@ struct alist_naudio_t {
 };
 
 void alist_process_naudio     (struct hle_t* hle);
-void alist_process_naudio_bk  (struct hle_t* hle);
-void alist_process_naudio_dk  (struct hle_t* hle);
+void alist_process_naudio_00001280  (struct hle_t* hle);
+void alist_process_naudio_1c58126c  (struct hle_t* hle);
 void alist_process_naudio_mp3 (struct hle_t* hle);
-void alist_process_naudio_cbfd(struct hle_t* hle);
+void alist_process_naudio_1ab0140c(struct hle_t* hle);
 
 
 /* audio list ucodes - nead */
@@ -130,19 +130,19 @@ struct alist_nead_t {
     uint32_t filter_lut_address[2];
 };
 
-void alist_process_nead_mk  (struct hle_t* hle);
-void alist_process_nead_sfj (struct hle_t* hle);
-void alist_process_nead_sf  (struct hle_t* hle);
-void alist_process_nead_fz  (struct hle_t* hle);
-void alist_process_nead_wrjb(struct hle_t* hle);
-void alist_process_nead_ys  (struct hle_t* hle);
-void alist_process_nead_1080(struct hle_t* hle);
-void alist_process_nead_oot (struct hle_t* hle);
-void alist_process_nead_mm  (struct hle_t* hle);
-void alist_process_nead_mmb (struct hle_t* hle);
-void alist_process_nead_ac  (struct hle_t* hle);
-void alist_process_nead_mats(struct hle_t* hle);
-void alist_process_nead_efz (struct hle_t* hle);
+void alist_process_nead_11181350  (struct hle_t* hle);
+void alist_process_nead_111812e0 (struct hle_t* hle);
+void alist_process_nead_110412cc  (struct hle_t* hle);
+void alist_process_nead_1cd01250  (struct hle_t* hle);
+void alist_process_nead_110412ac(struct hle_t* hle);
+void alist_process_nead_1f08122c  (struct hle_t* hle);
+void alist_process_nead_1f38122c(struct hle_t* hle);
+void alist_process_nead_1f681230 (struct hle_t* hle);
+void alist_process_nead_1f801250  (struct hle_t* hle);
+void alist_process_nead_109411f8 (struct hle_t* hle);
+void alist_process_nead_1eac11b8  (struct hle_t* hle);
+void alist_process_nead_dd_movie(struct hle_t* hle);
+void alist_process_nead_dd_racer (struct hle_t* hle);
 
 /* mp3 ucode */
 void mp3_task(struct hle_t* hle, unsigned int index, uint32_t address);
@@ -158,7 +158,7 @@ void jpeg_decode_PS0(struct hle_t* hle);
 void jpeg_decode_PS(struct hle_t* hle);
 void jpeg_decode_OB(struct hle_t* hle);
 
-/* Resident evil 2 ucode */
+/* A 1999 survival horror game's ucode */
 void resize_bilinear_task(struct hle_t* hle);
 void decode_video_frame_task(struct hle_t* hle);
 void fill_video_double_buffer_task(struct hle_t* hle);

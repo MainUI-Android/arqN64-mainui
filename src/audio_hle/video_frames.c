@@ -1,5 +1,5 @@
 /* * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * *
- *   Mupen64plus-rsp-hle - re2.c                                           *
+ *   Mupen64plus-rsp-hle - video_frames.c                                  *
  *   Mupen64Plus homepage: https://mupen64plus.org/                        *
  *   Copyright (C) 2016 Gilles Siberlin                                    *
  *                                                                         *
@@ -37,7 +37,7 @@ static int dram_r24(struct hle_t* hle, uint32_t address)
 #define SATURATE8(x) ((unsigned int) x <= 255 ? x : (x < 0 ? 0: 255))
 
 /**************************************************************************
- * Resident evil 2 ucodes
+ * A 1999 survival horror game's ucodes
  **************************************************************************/
 void resize_bilinear_task(struct hle_t* hle)
 {

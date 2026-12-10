@@ -78,7 +78,7 @@ static const uint8_t ditherMatrix[2][16] = {
 
 // Whether a pixel depends on the one drawn before it: the first cycle's COMBINED is that pixel's
 // result, and in two cycles the first's own result counts only through the second's COMBINED or
-// the alpha compare (New Tetris's first cycle only passes it on).
+// the alpha compare (a 1999 falling-block puzzle game's first cycle only passes it on).
 static bool readsLastPixel(const struct RDP* r) {
 	return r->stage[r->cycleType == 1 ? 0 : 1].readsCombined && (r->cycleType != 1 || r->stage[1].readsCombined || r->alphaCompare);
 }
@@ -1885,7 +1885,7 @@ static void loadTlut(struct N64* n, struct RDP* r, uint64_t w) {
 		return;
 	}
 	int const texels = vs == 1 ? (width + 7) & ~7 : vs == 2 ? width : (width + 1) & ~1;
-	// From row tl of the image, as a tile load reads (GoldenEye 007's faces).
+	// From row tl of the image, as a tile load reads (a 1997 first-person spy shooter's faces).
 	uint32_t const base = r->texAddr + ((uint32_t) (r->texWidth * tl + sl) << (vs - 1));
 	uint32_t const offset = (t->tmem * 8 & 0xFFF) >> 1;
 	// A 16-bit image through a 4-bit tile from an even address: each texel's two bytes in four
@@ -3674,7 +3674,7 @@ static void gpuSyncRead(struct N64* n, struct RDP* r, uint32_t addr, uint32_t le
 		return;
 	}
 	// The drawn ranges it touches come back whole: a read goes on through what was drawn (a depth
-	// buffer read here and there, NFL Quarterback Club 99).
+	// buffer read here and there, a 1998 American football game).
 	for (int i = 0; i < g->drawnCount; ++i) {
 		uint32_t a = g->drawnFrom[i] & ~0xFFFu, b = (g->drawnTo[i] + 0xFFF) & ~0xFFFu;
 		if (a < to && b > from) {
@@ -3854,7 +3854,8 @@ static void gpuCommand(struct N64* n, struct RDP* r, const uint64_t* w, int op) 
 	bool overlap = depth && z < color + colorLen && color < z + zLen;
 	bool shades = !(op == 0x36 && r->cycleType == 3) && !((op == 0x24 || op == 0x25) && r->cycleType == 2);
 	// A rectangle running past the image's width by less than a row the GPU draws, the pixels past it
-	// on the next row (Puyo Puyo, Tarzan, Virtual Pool's copies to x = width).
+	// on the next row (a Japanese puzzle game, a film tie-in platformer, a 1998 billiards game's
+	// copies to x = width).
 	bool wraps = right > r->colorWidth;
 	bool wrapOnce = wraps && (op == 0x24 || op == 0x25 || op == 0x36) && right <= 2 * r->colorWidth && y1 + 1 < GPU_TILES * 16;
 	// The CPU draws a triangle in fill mode.

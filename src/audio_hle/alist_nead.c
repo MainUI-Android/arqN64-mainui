@@ -172,7 +172,7 @@ static void DMEMMOVE(struct hle_t* hle, uint32_t w1, uint32_t w2)
     alist_move(hle, dmemo, dmemi, (count + 3) & ~3);
 }
 
-static void ENVSETUP1_MK(struct hle_t* hle, uint32_t w1, uint32_t w2)
+static void ENVSETUP1_11181350(struct hle_t* hle, uint32_t w1, uint32_t w2)
 {
     hle->alist_nead.env_values[2] = (w1 >> 8) & 0xff00;
     hle->alist_nead.env_steps[2]  = 0;
@@ -194,7 +194,7 @@ static void ENVSETUP2(struct hle_t* hle, uint32_t UNUSED(w1), uint32_t w2)
     hle->alist_nead.env_values[1] = w2;
 }
 
-static void ENVMIXER_MK(struct hle_t* hle, uint32_t w1, uint32_t w2)
+static void ENVMIXER_11181350(struct hle_t* hle, uint32_t w1, uint32_t w2)
 {
     int16_t xors[4];
 
@@ -267,7 +267,7 @@ static void INTERL(struct hle_t* hle, uint32_t w1, uint32_t w2)
     alist_copy_every_other_sample(hle, dmemo, dmemi, count);
 }
 
-static void INTERLEAVE_MK(struct hle_t* hle, uint32_t UNUSED(w1), uint32_t w2)
+static void INTERLEAVE_11181350(struct hle_t* hle, uint32_t UNUSED(w1), uint32_t w2)
 {
     uint16_t left = (w2 >> 16);
     uint16_t right = w2;
@@ -358,14 +358,14 @@ static void POLEF(struct hle_t* hle, uint32_t w1, uint32_t w2)
 }
 
 
-void alist_process_nead_mk(struct hle_t* hle)
+void alist_process_nead_11181350(struct hle_t* hle)
 {
     static const acmd_callback_t ABI[0x20] = {
         SPNOOP,         ADPCM,          CLEARBUFF,      SPNOOP,
         SPNOOP,         RESAMPLE,       SPNOOP,         SEGMENT,
         SETBUFF,        SPNOOP,         DMEMMOVE,       LOADADPCM,
-        MIXER,          INTERLEAVE_MK,  POLEF,          SETLOOP,
-        NEAD_16,        INTERL,         ENVSETUP1_MK,   ENVMIXER_MK,
+        MIXER,          INTERLEAVE_11181350,  POLEF,          SETLOOP,
+        NEAD_16,        INTERL,         ENVSETUP1_11181350,   ENVMIXER_11181350,
         LOADBUFF,       SAVEBUFF,       ENVSETUP2,      SPNOOP,
         SPNOOP,         SPNOOP,         SPNOOP,         SPNOOP,
         SPNOOP,         SPNOOP,         SPNOOP,         SPNOOP
@@ -375,13 +375,13 @@ void alist_process_nead_mk(struct hle_t* hle)
     rsp_break(hle, SP_STATUS_TASKDONE);
 }
 
-void alist_process_nead_sf(struct hle_t* hle)
+void alist_process_nead_110412cc(struct hle_t* hle)
 {
     static const acmd_callback_t ABI[0x20] = {
         SPNOOP,         ADPCM,          CLEARBUFF,      SPNOOP,
         ADDMIXER,       RESAMPLE,       RESAMPLE_ZOH,   SPNOOP,
         SETBUFF,        SPNOOP,         DMEMMOVE,       LOADADPCM,
-        MIXER,          INTERLEAVE_MK,  POLEF,          SETLOOP,
+        MIXER,          INTERLEAVE_11181350,  POLEF,          SETLOOP,
         NEAD_16,        INTERL,         ENVSETUP1,      ENVMIXER,
         LOADBUFF,       SAVEBUFF,       ENVSETUP2,      SPNOOP,
         HILOGAIN,       UNKNOWN,        DUPLICATE,      SPNOOP,
@@ -392,13 +392,13 @@ void alist_process_nead_sf(struct hle_t* hle)
     rsp_break(hle, SP_STATUS_TASKDONE);
 }
 
-void alist_process_nead_sfj(struct hle_t* hle)
+void alist_process_nead_111812e0(struct hle_t* hle)
 {
     static const acmd_callback_t ABI[0x20] = {
         SPNOOP,         ADPCM,          CLEARBUFF,      SPNOOP,
         ADDMIXER,       RESAMPLE,       RESAMPLE_ZOH,   SPNOOP,
         SETBUFF,        SPNOOP,         DMEMMOVE,       LOADADPCM,
-        MIXER,          INTERLEAVE_MK,  POLEF,          SETLOOP,
+        MIXER,          INTERLEAVE_11181350,  POLEF,          SETLOOP,
         NEAD_16,        INTERL,         ENVSETUP1,      ENVMIXER,
         LOADBUFF,       SAVEBUFF,       ENVSETUP2,      UNKNOWN,
         HILOGAIN,       UNKNOWN,        DUPLICATE,      SPNOOP,
@@ -409,7 +409,7 @@ void alist_process_nead_sfj(struct hle_t* hle)
     rsp_break(hle, SP_STATUS_TASKDONE);
 }
 
-void alist_process_nead_fz(struct hle_t* hle)
+void alist_process_nead_1cd01250(struct hle_t* hle)
 {
     static const acmd_callback_t ABI[0x20] = {
         UNKNOWN,        ADPCM,          CLEARBUFF,      SPNOOP,
@@ -426,7 +426,7 @@ void alist_process_nead_fz(struct hle_t* hle)
     rsp_break(hle, SP_STATUS_TASKDONE);
 }
 
-void alist_process_nead_wrjb(struct hle_t* hle)
+void alist_process_nead_110412ac(struct hle_t* hle)
 {
     static const acmd_callback_t ABI[0x20] = {
         SPNOOP,         ADPCM,          CLEARBUFF,      UNKNOWN,
@@ -443,7 +443,7 @@ void alist_process_nead_wrjb(struct hle_t* hle)
     rsp_break(hle, SP_STATUS_TASKDONE);
 }
 
-void alist_process_nead_ys(struct hle_t* hle)
+void alist_process_nead_1f08122c(struct hle_t* hle)
 {
     static const acmd_callback_t ABI[0x18] = {
         UNKNOWN,        ADPCM,          CLEARBUFF,      UNKNOWN,
@@ -458,7 +458,7 @@ void alist_process_nead_ys(struct hle_t* hle)
     rsp_break(hle, SP_STATUS_TASKDONE);
 }
 
-void alist_process_nead_1080(struct hle_t* hle)
+void alist_process_nead_1f38122c(struct hle_t* hle)
 {
     static const acmd_callback_t ABI[0x18] = {
         UNKNOWN,        ADPCM,          CLEARBUFF,      UNKNOWN,
@@ -473,7 +473,7 @@ void alist_process_nead_1080(struct hle_t* hle)
     rsp_break(hle, SP_STATUS_TASKDONE);
 }
 
-void alist_process_nead_oot(struct hle_t* hle)
+void alist_process_nead_1f681230(struct hle_t* hle)
 {
     static const acmd_callback_t ABI[0x18] = {
         UNKNOWN,        ADPCM,          CLEARBUFF,      UNKNOWN,
@@ -488,7 +488,7 @@ void alist_process_nead_oot(struct hle_t* hle)
     rsp_break(hle, SP_STATUS_TASKDONE);
 }
 
-void alist_process_nead_mm(struct hle_t* hle)
+void alist_process_nead_1f801250(struct hle_t* hle)
 {
     static const acmd_callback_t ABI[0x18] = {
         UNKNOWN,        ADPCM,          CLEARBUFF,      SPNOOP,
@@ -503,7 +503,7 @@ void alist_process_nead_mm(struct hle_t* hle)
     rsp_break(hle, SP_STATUS_TASKDONE);
 }
 
-void alist_process_nead_mmb(struct hle_t* hle)
+void alist_process_nead_109411f8(struct hle_t* hle)
 {
     static const acmd_callback_t ABI[0x18] = {
         SPNOOP,         ADPCM,          CLEARBUFF,      SPNOOP,
@@ -518,7 +518,7 @@ void alist_process_nead_mmb(struct hle_t* hle)
     rsp_break(hle, SP_STATUS_TASKDONE);
 }
 
-void alist_process_nead_ac(struct hle_t* hle)
+void alist_process_nead_1eac11b8(struct hle_t* hle)
 {
     static const acmd_callback_t ABI[0x18] = {
         UNKNOWN,        ADPCM,          CLEARBUFF,      SPNOOP,
@@ -533,7 +533,7 @@ void alist_process_nead_ac(struct hle_t* hle)
     rsp_break(hle, SP_STATUS_TASKDONE);
 }
 
-void alist_process_nead_mats(struct hle_t* hle)
+void alist_process_nead_dd_movie(struct hle_t* hle)
 {
     /* FIXME: implement proper ucode
      * Forward the task if possible,
@@ -544,13 +544,13 @@ void alist_process_nead_mats(struct hle_t* hle)
     }
 }
 
-void alist_process_nead_efz(struct hle_t* hle)
+void alist_process_nead_dd_racer(struct hle_t* hle)
 {
     /* FIXME: implement proper ucode
      * Forward the task if possible,
-     * otherwise use FZero ucode which should be very similar
+     * otherwise use the 1998 futuristic racer's ucode which should be very similar
      */
     if (HleForwardTask(hle->user_defined) != 0) {
-        alist_process_nead_fz(hle);
+        alist_process_nead_1cd01250(hle);
     }
 }

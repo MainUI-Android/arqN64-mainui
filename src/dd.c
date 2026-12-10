@@ -1,3 +1,7 @@
+/* Copyright (c) 2026 Magnominus
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
 #include "n64.h"
 
 #include <stdlib.h>
@@ -5,12 +9,23 @@
 
 // The 64DD disk drive: its buffers and registers on the cartridge bus (0x05000000), the IPL ROM
 // (0x06000000), disks in the SDK layout (blocks in LBA order, as the .ndd dumps are) and its two
-// interrupts on the CPU's cartridge line. The drive's behaviour follows ares (ISC licence), the
-// disk layout tables Project64's (GPL); delays are in CPU cycles.
+// interrupts on the CPU's cartridge line. The drive's behaviour follows ares (ISC licence); the disk
+// layout comes from Nintendo's 64DD Programming Manual, chapter 11 (ultra64.ca, allman52/64ddman/
+// dd11: 11-01, 11-02, 11-05, 11-06) and LuigiBlood's 64DD wiki (github.com/LuigiBlood/64dd/wiki:
+// Disk-Specification, System-Area, Disk-Format-(SDK)). Delays are in CPU cycles.
+//
+// A side has 1175 cylinders, 0 the outermost; a track two blocks of 85 sectors. The manual numbers
+// zones 0-8 by block size: head 0 has zones 0-7, head 1 zones 1-8, head 1's zone n on head 0's zone
+// n - 1's cylinders. Here physical zones 0-7 are head 0's and 8-15 head 1's 1-8 (the order of the
+// system area's defect lists). Each zone keeps 12 of its tracks for defects. LBAs here count the
+// system area's 24 blocks (head 0's first 12 tracks), which the manual's LBAs leave out.
 
 enum { SECTORS = 85, SIZE_LBA = 0x10DC, BLOCK0 = 0x4D08, DISKID_LBA = 14, SYSTEM_LBAS = 24 };
 
-// Each disk type's virtual zones: the LBA each ends at, and the physical zone it is (8-15 on head 1).
+// Each disk type's virtual zones: the LBA each ends at (the manual's LBA map, 11.6, plus 24; each
+// zone twice its good tracks in blocks, 11.2), and the physical zone it is. The ROM area (zones 0-2
+// and the disk type's number more, on both heads) comes first, then the RAM area; in each, head 0's
+// zones outermost first, then head 1's innermost first (11.5, 11.6).
 static const uint16_t vzoneLba[7][16] = {
 	{ 0x0124, 0x0248, 0x035A, 0x047E, 0x05A2, 0x06B4, 0x07C6, 0x08D8, 0x09EA, 0x0AB6, 0x0B82, 0x0C94, 0x0DA6, 0x0EB8, 0x0FCA, 0x10DC },
 	{ 0x0124, 0x0248, 0x035A, 0x046C, 0x057E, 0x06A2, 0x07C6, 0x08D8, 0x09EA, 0x0AFC, 0x0BC8, 0x0C94, 0x0DA6, 0x0EB8, 0x0FCA, 0x10DC },
@@ -22,21 +37,23 @@ static const uint16_t vzoneLba[7][16] = {
 };
 
 static const uint8_t vzonePzone[7][16] = {
-	{ 0x0, 0x1, 0x2, 0x9, 0x8, 0x3, 0x4, 0x5, 0x6, 0x7, 0xF, 0xE, 0xD, 0xC, 0xB, 0xA },
-	{ 0x0, 0x1, 0x2, 0x3, 0xA, 0x9, 0x8, 0x4, 0x5, 0x6, 0x7, 0xF, 0xE, 0xD, 0xC, 0xB },
-	{ 0x0, 0x1, 0x2, 0x3, 0x4, 0xB, 0xA, 0x9, 0x8, 0x5, 0x6, 0x7, 0xF, 0xE, 0xD, 0xC },
-	{ 0x0, 0x1, 0x2, 0x3, 0x4, 0x5, 0xC, 0xB, 0xA, 0x9, 0x8, 0x6, 0x7, 0xF, 0xE, 0xD },
-	{ 0x0, 0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0xD, 0xC, 0xB, 0xA, 0x9, 0x8, 0x7, 0xF, 0xE },
-	{ 0x0, 0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7, 0xE, 0xD, 0xC, 0xB, 0xA, 0x9, 0x8, 0xF },
-	{ 0x0, 0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7, 0xF, 0xE, 0xD, 0xC, 0xB, 0xA, 0x9, 0x8 },
+	{ 0, 1, 2, 9, 8, 3, 4, 5, 6, 7, 15, 14, 13, 12, 11, 10 },
+	{ 0, 1, 2, 3, 10, 9, 8, 4, 5, 6, 7, 15, 14, 13, 12, 11 },
+	{ 0, 1, 2, 3, 4, 11, 10, 9, 8, 5, 6, 7, 15, 14, 13, 12 },
+	{ 0, 1, 2, 3, 4, 5, 12, 11, 10, 9, 8, 6, 7, 15, 14, 13 },
+	{ 0, 1, 2, 3, 4, 5, 6, 13, 12, 11, 10, 9, 8, 7, 15, 14 },
+	{ 0, 1, 2, 3, 4, 5, 6, 7, 14, 13, 12, 11, 10, 9, 8, 15 },
+	{ 0, 1, 2, 3, 4, 5, 6, 7, 15, 14, 13, 12, 11, 10, 9, 8 },
 };
 
-// Each physical zone's first cylinder (head 1's zones counting inwards from theirs), the outer
-// cylinder head 1's defects count from, and each zone's sector size (zones 8-15 are head 1's 1-8).
-static const uint16_t zoneCylinder[16] = {
-	0x000, 0x09E, 0x13C, 0x1D1, 0x266, 0x2FB, 0x390, 0x425, 0x091, 0x12F, 0x1C4, 0x259, 0x2EE, 0x383, 0x418, 0x48A,
-};
-static const uint16_t outerCylinder[8] = { 0x000, 0x09E, 0x13C, 0x1D1, 0x266, 0x2FB, 0x390, 0x425 };
+// Zones are 158, 158, 149, 149, 149, 149, 149 and 114 cylinders, outermost first, on both heads
+// (146, 137 and 102 good tracks), so they start at cylinders 0, 158, 316, 465, 614, 763, 912 and
+// 1061. Each physical zone's first cylinder: head 0 reads a zone from its outer edge inwards; head 1
+// from its inner end outwards, so its first is the outer cylinder plus the good tracks less one (each
+// defect track listed moving the later tracks a cylinder on). The outer cylinder head 1's defects
+// count from, and each zone's sector size (zones 0-8, 85 of them the manual's block sizes).
+static const uint16_t zoneCylinder[16] = { 0, 158, 316, 465, 614, 763, 912, 1061, 145, 303, 452, 601, 750, 899, 1048, 1162 };
+static const uint16_t outerCylinder[8] = { 0, 158, 316, 465, 614, 763, 912, 1061 };
 static const uint16_t zoneSectorSize[9] = { 232, 216, 208, 192, 176, 160, 144, 128, 112 };
 
 enum {
