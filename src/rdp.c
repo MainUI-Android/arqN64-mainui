@@ -1358,9 +1358,9 @@ struct Edges {
 
 static struct Edges edges(const uint64_t* w) {
 	return (struct Edges) {
-		.yl = ((int32_t) ((w[0] >> 32) & 0x3FFF) << 18) >> 18,
-		.ym = ((int32_t) ((w[0] >> 16) & 0x3FFF) << 18) >> 18,
-		.yh = ((int32_t) (w[0] & 0x3FFF) << 18) >> 18,
+		.yl = (int32_t) ((uint32_t) ((w[0] >> 32) & 0x3FFF) << 18) >> 18,
+		.ym = (int32_t) ((uint32_t) ((w[0] >> 16) & 0x3FFF) << 18) >> 18,
+		.yh = (int32_t) ((uint32_t) (w[0] & 0x3FFF) << 18) >> 18,
 		.xl = fix(w[1], 32), .dxl = fix(w[1], 0),
 		.xh = fix(w[2], 32), .dxh = fix(w[2], 0),
 		.xm = fix(w[3], 32), .dxm = fix(w[3], 0),
@@ -1567,7 +1567,7 @@ static void rowAttributes(const struct Edges* t, const struct Attributes* a, int
 		int32_t diff = 0;
 		if (doOffset) {
 			int32_t deh = a->de[i] & ~0x1FF, dyh = a->dy[i] & ~0x1FF;
-			diff = deh - (deh >> 2) - dyh + (dyh >> 2);
+			diff = (int32_t) ((uint32_t) deh - (uint32_t) (deh >> 2) - (uint32_t) dyh + (uint32_t) (dyh >> 2));
 		}
 		int32_t v = (int32_t) ((uint32_t) a->v[i] + dy * (uint32_t) a->de[i]);
 		at[i] = (int32_t) (((uint32_t) (v & ~0x1FF) + (uint32_t) diff - (uint32_t) xfrac * (uint32_t) ((a->dx[i] >> 8) & ~1)) & ~0x3FFu);
@@ -1628,7 +1628,7 @@ static inline __attribute__((always_inline)) void triangleAs(struct N64* n, stru
 				for (int i = 0; i < 4; ++i) {
 					int32_t v = (int32_t) ((uint32_t) row[i] + (uint32_t) (a.dx[i] & ~0x1F) * dx);
 					int16_t snapped = (int16_t) (v >> 14);
-					snapped = (int16_t) (snapped << 2);
+					snapped = (int16_t) ((uint16_t) snapped << 2);
 					snapped = (int16_t) (snapped + (int16_t) (xoff * (int16_t) (a.dx[i] >> 14)) + (int16_t) (yoff * (int16_t) (a.dy[i] >> 14)));
 					c[i] = clamp9(snapped >> 4);
 				}
@@ -1645,7 +1645,7 @@ static inline __attribute__((always_inline)) void triangleAs(struct N64* n, stru
 				for (int i = 0; i < 3; ++i) {
 					int32_t step = a.dx[4 + i] & ~0x1F;
 					stw[i] = (int32_t) ((uint32_t) row[4 + i] + (uint32_t) step * dx);
-					stwX[i] = (int32_t) ((uint32_t) stw[i] + (uint32_t) (dir * step));
+					stwX[i] = (int32_t) ((uint32_t) stw[i] + (uint32_t) dir * (uint32_t) step);
 					stwY[i] = (int32_t) ((uint32_t) stw[i] + (uint32_t) (a.dy[4 + i] & ~0x7FFF));
 				}
 				int s, t, t1 = tile, t2 = tile + 1;

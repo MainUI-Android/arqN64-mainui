@@ -260,13 +260,21 @@ static uint8_t bcd(unsigned v) {
 	return (uint8_t) ((v / 10) << 4 | (v % 10));
 }
 
+// Past the first year the years go on (their last two digits), every fourth a leap year as to 2099.
 static void rtcNow(const struct N64* n, uint8_t out[6]) {
 	uint64_t secs = hwNow(n) / CPU_HZ;
 	unsigned second = secs % 60, minute = secs / 60 % 60, hour = secs / 3600 % 24;
-	unsigned day = (unsigned) (secs / 86400), month = 1, year = 0;
-	static const uint8_t days[12] = { 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
-	while (day >= days[month - 1]) {
-		day -= days[month - 1];
+	// Four years at a time (1461 days, the first year a leap year), then the years of the last four.
+	uint64_t const days = secs / 86400;
+	unsigned day = (unsigned) (days % 1461), month = 1, year = (unsigned) (days / 1461 % 25 * 4);
+	for (unsigned length = 366; day >= length; length = 365) {
+		day -= length;
+		++year;
+	}
+	static const uint8_t monthDays[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+	unsigned length;
+	while (day >= (length = monthDays[month - 1] + (month == 2 && year % 4 == 0 ? 1u : 0u))) {
+		day -= length;
 		++month;
 	}
 	out[0] = bcd(year);

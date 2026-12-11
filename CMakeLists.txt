@@ -40,6 +40,8 @@ add_library(n64 STATIC src/n64.c src/blocks.c ${JIT_SOURCES} src/cpu.c src/fpu.c
 set_source_files_properties(src/audio_hle/alist.c src/audio_hle/alist_audio.c src/audio_hle/alist_naudio.c src/audio_hle/alist_nead.c
 	src/audio_hle/audio.c src/audio_hle/memory.c src/audio_hle/mp3.c src/audio_hle/musyx.c src/audio_hle/video_frames.c src/audio_hle/hvqm.c src/audio_hle/audio_hle.c
 	PROPERTIES COMPILE_OPTIONS -fno-strict-aliasing)
+# The RSP's vector unit wraps its 16-bit lanes, and rsp_vu.c's arithmetic on them is written to wrap.
+set_source_files_properties(src/rsp_vu.c PROPERTIES COMPILE_OPTIONS -fwrapv)
 target_include_directories(n64 PUBLIC src)
 find_package(Threads REQUIRED)
 # Arqulators, from the arqulators submodule (git submodule update --init): the code generators, the CRC-32,

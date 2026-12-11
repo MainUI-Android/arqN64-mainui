@@ -885,6 +885,8 @@ void rdpDestroy(struct N64*);
 void rdpStateLoad(struct N64*, const struct RDP* saved, bool keepGl);
 void rdpStateGet(struct N64*, struct RDP* out);
 size_t hleStateSize(void);
+void hleStateBlank(void* saved);
+bool hleStateFits(const void* saved);
 size_t hleSize(void);
 size_t audioHleStateSize(void);
 struct hle_t;

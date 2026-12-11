@@ -8,7 +8,7 @@ set(APP_JAVA_PACKAGE org.arq_n64.app)
 set(APP_JAVA_CLASS Arq_n64)
 # Its version, and how it's built: the CMake option that turns it on, its target, and the packages'
 # other CMake arguments.
-set(APP_VERSION 1.5)
+set(APP_VERSION 1.6)
 set(APP_BUILD_OPTION ARQ_N64_APP)
 set(APP_BUILD_TARGET arq_n64-app)
 # The packages run on any 64-bit ARM or x86-64 machine, not only the Cortex-A55's kind.

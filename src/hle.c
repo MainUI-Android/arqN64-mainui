@@ -734,8 +734,9 @@ static void otherModeMask(struct N64* n, struct Hle* h, bool high, uint32_t mask
 	hleEmit(n, h, (uint64_t) (0xEF000000u | (h->modeH & 0xFFFFFF)) << 32 | h->modeL);
 }
 
+// The shift is the list's, taken modulo 32 as the RSP's shifts take theirs.
 static void otherMode(struct N64* n, struct Hle* h, bool high, int shift, int len, uint32_t bits) {
-	otherModeMask(n, h, high, (len >= 32 ? 0xFFFFFFFFu : ((1u << len) - 1)) << shift, bits);
+	otherModeMask(n, h, high, (len >= 32 ? 0xFFFFFFFFu : ((1u << len) - 1)) << (shift & 31), bits);
 }
 
 // The RDP commands a display list passes on as they are, with segmented image addresses resolved.
@@ -2138,6 +2139,31 @@ bool hleGraphics(struct N64* n, bool dry) {
 
 size_t hleStateSize(void) {
 	return offsetof(struct Hle, squeeze);
+}
+
+// A state's copy of the HLE part, as saved: zsMem, a pointer into this process (which each ZSort
+// task and ZSortB run sets again before using it: zsort.c), as zeros, so the same machine saves the
+// same bytes whichever process or computer runs it.
+void hleStateBlank(void* saved) {
+	uint8_t* const none = NULL;
+	memcpy((uint8_t*) saved + offsetof(struct Hle, zsMem), &none, sizeof(none));
+}
+
+// A state's HLE part (hleStateSize bytes, as saved) with its counts and indexes in what they count
+// and index, for a task resumed from the state, a stalled one's list sent, and the next microcode
+// looked up: the display list's call stack index, the modelview slot, the lights, ZSortB's list, the
+// next vertex of the microcodes that load vertices after the last ones, the microcodes rejected,
+// and the output list's words.
+bool hleStateFits(const void* saved) {
+#define SAVED(field, to) memcpy(&(to), (const uint8_t*) saved + offsetof(struct Hle, field), sizeof(((struct Hle*) 0)->field))
+	int sp, depth, lights, zsbList, rareVertex, rejectedCount;
+	size_t count;
+	SAVED(sp, sp), SAVED(depth, depth), SAVED(lights, lights), SAVED(zsbList, zsbList);
+	SAVED(rareVertex, rareVertex), SAVED(rejectedCount, rejectedCount), SAVED(count, count);
+#undef SAVED
+	return sp >= 0 && sp <= DL_DEPTH && depth >= 0 && depth < MATRICES && lights >= 0 && lights <= LIGHTS &&
+	       (zsbList == 0 || zsbList == 1) && rareVertex >= 0 && rareVertex <= 1 << 30 && rejectedCount >= 0 &&
+	       rejectedCount <= (int) (sizeof(((struct Hle*) 0)->rejected) / sizeof(uint32_t)) && count <= LIST_MAX;
 }
 
 size_t hleSize(void) {

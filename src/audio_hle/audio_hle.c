@@ -25,6 +25,7 @@
  * whose microcode isn't one of these is left to the RSP. */
 
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -285,11 +286,14 @@ size_t audioHleStateSize(void)
     return sizeof(struct hle_t);
 }
 
-/* A state's copy: its pointers, which each task sets again (audioHleRun), as zeros. */
+/* A state's copy: its pointers, which each task sets again (audioHleRun), as zeros. The copy may
+ * not be aligned for struct hle_t, so the pointers are cleared as bytes. */
 void audioHleStateGet(const struct hle_t* hle, void* out)
 {
-    struct hle_t* copy = out;
-    memcpy(copy, hle, sizeof(*copy));
-    copy->dram = copy->dram_dirty = copy->dmem = NULL;
-    copy->user_defined = NULL;
+    uint8_t* copy = out;
+    memcpy(copy, hle, sizeof(*hle));
+    memset(copy + offsetof(struct hle_t, dram), 0, sizeof(hle->dram));
+    memset(copy + offsetof(struct hle_t, dram_dirty), 0, sizeof(hle->dram_dirty));
+    memset(copy + offsetof(struct hle_t, dmem), 0, sizeof(hle->dmem));
+    memset(copy + offsetof(struct hle_t, user_defined), 0, sizeof(hle->user_defined));
 }

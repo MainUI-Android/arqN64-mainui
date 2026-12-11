@@ -475,7 +475,7 @@ void cpuCachesFromState(struct N64* n, bool keptData) {
 	// To mle or hle the lines not written back go to RDRAM; to lle the valid lines are filled from it.
 	for (uint32_t i = 0; i < 512; ++i) {
 		uint32_t const a = dcacheAddress(c, i);
-		if (c->dcacheTag[i] == DCACHE_NONE || a + 16 > n->ramSize) {
+		if (c->dcacheTag[i] == DCACHE_NONE || a > n->ramSize - 16) {
 			continue;
 		}
 		if (!keptData) {
@@ -490,7 +490,7 @@ void cpuCachesFromState(struct N64* n, bool keptData) {
 	}
 	for (uint32_t i = 0; i < 512 && !keptData; ++i) {
 		uint32_t const a = icacheAddress(c, i);
-		if (c->icacheTag[i] != DCACHE_NONE && a + 32 <= RDRAM_SIZE) {
+		if (c->icacheTag[i] != DCACHE_NONE && a <= RDRAM_SIZE - 32) {
 			memcpy(c->icacheData[i], n->rdram + a, 32);
 		}
 	}

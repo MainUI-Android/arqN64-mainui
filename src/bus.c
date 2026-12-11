@@ -420,7 +420,15 @@ static void siDma(struct N64* n, bool toPif) {
 	uint32_t rcp;
 	if (toPif) {
 		n64RdramRead(n, dram, 64);
-		memcpy(n->pifRam, &n->rdram[dram], 64);
+		if (dram + 64 <= n->ramSize) {
+			memcpy(n->pifRam, &n->rdram[dram], 64);
+		} else {
+			// Past the RDRAM the console has, zeros, as the SP's DMA reads them (the way back to RDRAM
+			// writes none of it there: n64.c).
+			for (uint32_t i = 0; i < 64; ++i) {
+				n->pifRam[i] = dram + i < n->ramSize ? n->rdram[dram + i] : 0;
+			}
+		}
 		rcp = pifDmaCycles(n, true);
 		pifRun(n);
 	} else {

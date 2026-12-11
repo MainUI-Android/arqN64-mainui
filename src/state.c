@@ -54,17 +54,58 @@ static void header(struct StateHeader* h, uint32_t has, uint32_t ram) {
 		                        (uint32_t) audioHleStateSize(), has, ram };
 }
 
-// A field of struct N64 in a state's machine (the bytes after the header), where the parts left out
-// (notSaved) move it down: value, or zeros.
-static void place(uint8_t* machine, size_t offset, const void* value, size_t size) {
+// Where a field of struct N64 is in a state's machine (the bytes after the header): the parts left
+// out (notSaved) move it down.
+static size_t inMachine(size_t offset) {
 	size_t skipped = 0;
 	for (size_t i = 0; i < PARTS && notSaved[i].from <= offset; ++i) {
 		skipped += notSaved[i].to - notSaved[i].from;
 	}
-	value ? memcpy(machine + offset - skipped, value, size) : memset(machine + offset - skipped, 0, size);
+	return offset - skipped;
+}
+
+// A field of struct N64 in a state's machine: value, or zeros.
+static void place(uint8_t* machine, size_t offset, const void* value, size_t size) {
+	value ? memcpy(machine + inMachine(offset), value, size) : memset(machine + inMachine(offset), 0, size);
 }
 #define PLACE(field, value) place(machine, offsetof(struct N64, field), (value), sizeof(((struct N64*) 0)->field))
 #define BLANK(field) PLACE(field, NULL)
+#define TAKE(field, value) memcpy((value), machine + inMachine(offsetof(struct N64, field)), sizeof(((struct N64*) 0)->field))
+
+#define ELEMENTS(field) (int) (sizeof(((struct N64*) 0)->field) / sizeof(((struct N64*) 0)->field[0]))
+
+// A state's machine with what the code indexes with, or divides by, as the machine itself keeps it:
+// the RDRAM the header says; the full syncs queued behind the pending one; the words of an RDP command
+// not yet whole; the AI's buffers queued and its rate, as its register takes it; the graphics
+// microcodes MLE runs at high level; the idle loop's traced loads; the D-cache line being filled; the
+// Transfer Paks' cartridge RAM; and the clocks, at one of the overclock's ratios (1 to 4 in halves)
+// with the CPU's Count and the field's cycles at it.
+static bool machineFits(const uint8_t* machine, uint32_t ram) {
+	int syncQueued, partialWords, aiQueued, gfxHighCount, loads, passLoads;
+	uint32_t ramSize, dacrate, fillLine, ocNum, ocDen, countCycles;
+	uint64_t fieldCycles;
+	TAKE(ramSize, &ramSize), TAKE(dp.syncQueued, &syncQueued), TAKE(dp.partialWords, &partialWords);
+	TAKE(ai.queued, &aiQueued), TAKE(ai.dacrate, &dacrate), TAKE(sp.gfxHighCount, &gfxHighCount);
+	TAKE(idle.loads, &loads), TAKE(idle.passLoads, &passLoads), TAKE(cpu.fillLine, &fillLine);
+	TAKE(ocNum, &ocNum), TAKE(ocDen, &ocDen), TAKE(countCycles, &countCycles), TAKE(fieldCycles, &fieldCycles);
+	if (ramSize != ram || syncQueued < 0 || syncQueued > ELEMENTS(dp.syncQueue) || partialWords < 0 ||
+	    partialWords >= ELEMENTS(dp.partial) || aiQueued < 0 || aiQueued > ELEMENTS(ai.queueLen) || dacrate > 0x3FFF ||
+	    gfxHighCount < 0 || gfxHighCount > ELEMENTS(sp.gfxHigh) || loads < 0 || loads > ELEMENTS(idle.load) ||
+	    passLoads < 0 || passLoads > ELEMENTS(idle.load) || fillLine >= (uint32_t) ELEMENTS(cpu.dcacheTag)) {
+		return false;
+	}
+	for (size_t i = 0; i < 4; ++i) {
+		uint32_t cartRam;
+		memcpy(&cartRam, machine + inMachine(offsetof(struct N64, tpak[0].cart.ramSize) + i * sizeof(struct TransferPak)), sizeof(cartRam));
+		if (cartRam > sizeof(((struct N64*) 0)->tpak[0].cart.ram)) {
+			return false;
+		}
+	}
+	if ((ocDen != 1 && ocDen != 2) || ocNum < ocDen || ocNum > 4 * ocDen || countCycles != 2 * ocNum / ocDen) {
+		return false;
+	}
+	return fieldCycles == (uint64_t) CPU_HZ / 50 * ocNum / ocDen || fieldCycles == (uint64_t) CPU_HZ / 60 * ocNum / ocDen;
+}
 
 // What a load takes from the running machine (n64StateLoad) saved as zeros, so two machines in the
 // same state save the same bytes: netplay compares states by their checksums, and pointers, compiled
@@ -223,6 +264,9 @@ bool n64StateSave(struct N64* n, void* data, size_t size, bool quick) {
 	put(&at, rdp, sizeof(struct RDP));
 	free(rdp);
 	put(&at, n->hle, hleStateSize());
+	if (n->hle) {
+		hleStateBlank(at - hleStateSize());
+	}
 	if (n->hleAudio) {
 		audioHleStateGet(n->hleAudio, at);
 		at += audioHleStateSize();
@@ -240,6 +284,16 @@ bool n64StateLoad(struct N64* n, const void* data, size_t size, bool quick) {
 	memcpy(&h, data, sizeof(h));
 	header(&want, h.has, n->ramSize);
 	if (memcmp(&h, &want, sizeof(h))) {
+		return false;
+	}
+	// A state can come from a file or a netplay host: what it says the machine and the HLE renderer
+	// index with is checked before any of it is taken, and one out of range is refused, the running
+	// machine as it was. (One this build saved never is.)
+	const uint8_t* const machine = (const uint8_t*) data + sizeof(h);
+	if (!machineFits(machine, h.ram)) {
+		return false;
+	}
+	if ((h.has & HAS_HLE) && !hleStateFits(machine + machineSize() + h.ram + h.ram / 8 + sizeof(struct RDP))) {
 		return false;
 	}
 	struct N64* was = malloc(sizeof(*was));
@@ -310,6 +364,12 @@ bool n64StateLoad(struct N64* n, const void* data, size_t size, bool quick) {
 	}
 	n->unimplemented = was->unimplemented, n->stats = was->stats;
 	n->dd.ipl = was->dd.ipl, n->dd.disk = was->dd.disk, n->dd.diskSize = was->dd.diskSize;
+	// And where the disk's blocks are in its image, as ddLoad found them: the disk is this machine's,
+	// whichever the state was taken with.
+	n->dd.diskType = was->dd.diskType, n->dd.sysOffset = was->dd.sysOffset, n->dd.idOffset = was->dd.idOffset;
+	memcpy(n->dd.readable, was->dd.readable, sizeof(n->dd.readable));
+	memcpy(n->dd.lbaOffset, was->dd.lbaOffset, sizeof(n->dd.lbaOffset));
+	memcpy(n->dd.physLba, was->dd.physLba, sizeof(n->dd.physLba));
 	n->idle.enabled = was->idle.enabled;
 	n->catchingUp = false;
 	n->saveDirty = true;

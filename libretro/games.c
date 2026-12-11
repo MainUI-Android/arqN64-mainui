@@ -179,7 +179,9 @@ static uint16_t le16(const uint8_t* p) {
 	return (uint16_t) (p[0] | p[1] << 8);
 }
 
-// The first N64 game in a .zip, stored or deflated, by its central directory.
+// The first N64 game in a .zip, stored or deflated, by its central directory. What the archive says
+// is checked against its size before anything is read from where it points (in 64 bits, so nothing
+// wraps): a header, a name, a member's data, and a stored member's size against what it takes up.
 static uint8_t* fromZip(const uint8_t* zip, size_t zipSize, size_t* size) {
 	static const char* const games[] = { "z64", "n64", "v64", NULL };
 	size_t end = zipSize >= 22 ? zipSize - 22 : 0;
@@ -189,19 +191,22 @@ static uint8_t* fromZip(const uint8_t* zip, size_t zipSize, size_t* size) {
 	if (zipSize < 22 || le32(zip + end) != 0x06054B50) {
 		return NULL;
 	}
-	uint32_t at = le32(zip + end + 16);
+	uint64_t at = le32(zip + end + 16);
 	unsigned const entries = le16(zip + end + 10);
 	for (unsigned i = 0; i < entries && at + 46 <= zipSize && le32(zip + at) == 0x02014B50; ++i) {
 		uint16_t const method = le16(zip + at + 10), nameLength = le16(zip + at + 28);
 		uint32_t const packed = le32(zip + at + 20), unpacked = le32(zip + at + 24), local = le32(zip + at + 42);
+		if (at + 46 + nameLength > zipSize) {
+			return NULL;
+		}
 		char name[512];
 		snprintf(name, sizeof(name), "%.*s", nameLength < 511 ? (int) nameLength : 511, (const char*) zip + at + 46);
-		at += 46 + nameLength + le16(zip + at + 30) + le16(zip + at + 32);
-		if (!hasExtension(name, games) || local + 30 > zipSize) {
+		at += 46 + (uint64_t) nameLength + le16(zip + at + 30) + le16(zip + at + 32);
+		if (!hasExtension(name, games) || (uint64_t) local + 30 > zipSize) {
 			continue;
 		}
-		uint32_t const data = local + 30 + le16(zip + local + 26) + le16(zip + local + 28);
-		if (data + (uint64_t) packed > zipSize || (method != 0 && method != 8)) {
+		uint64_t const data = (uint64_t) local + 30 + le16(zip + local + 26) + le16(zip + local + 28);
+		if (data + packed > zipSize || (method != 0 && method != 8) || (method == 0 && unpacked > packed)) {
 			return NULL;
 		}
 		uint8_t* out = malloc(unpacked ? unpacked : 1);
