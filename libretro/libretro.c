@@ -164,9 +164,16 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "arq_n64_rdp_threads", "Renderer Threads", NULL,
 	  "With the CPU renderer. Cores drawing beside the emulation; Auto takes up to 3.",
 	  NULL, "system_performance", { { "auto", "Auto" }, { "0", "None" }, { "1", "1" }, { "2", "2" }, { "3", "3" }, { NULL, NULL } }, "auto" },
+#ifdef ARQ_N64_STANDALONE
+	// The app's Video Driver decides what the fast and GPU renderers draw with, so there's one fast choice.
+	{ "arq_n64_renderer", "Renderer", NULL,
+	  "Fast: HD, not exact. GPU: exact, for desktop graphics cards, also HD. CPU: exact, the choice on handhelds. Fast and GPU draw with the Video Driver, Vulkan or OpenGL.",
+	  NULL, "video", { { "gl", "Fast (HD)" }, { "gpu", "GPU (Exact, HD)" }, { "cpu", "CPU (Exact, Native)" }, { NULL, NULL } }, "gl" },
+#else
 	{ "arq_n64_renderer", "Renderer", NULL,
 	  "GL: fastest, HD, not exact. Vulkan: GL's drawing done with Vulkan (RetroArch switches to its Vulkan video driver). CPU: exact, the choice on handhelds. GPU: exact, for desktop graphics cards, also HD. Switching to or from Vulkan takes effect when the game is opened again.",
 	  NULL, "video", { { "gl", "GL (Fast, HD)" }, { "vulkan", "Vulkan (Fast, HD)" }, { "gpu", "GPU (Exact, HD)" }, { "cpu", "CPU (Exact, Native)" }, { NULL, NULL } }, "gl" },
+#endif
 	{ "arq_n64_resolution", "Resolution", NULL,
 	  "GL and GPU drawing resolution. Auto fits the display with GL and is Native with GPU (exact only at Native). GL draws high-resolution games at half (Resolution Scaling).",
 	  NULL, "video", { { "auto", "Auto" }, { "1", "Native" }, { "2", "2x" }, { "3", "3x" }, { "4", "4x" }, { "5", "5x" }, { "6", "6x" }, { "7", "7x" }, { "8", "8x" }, { NULL, NULL } }, "1" },
@@ -321,6 +328,21 @@ static const char* renderer(void) {
 		return value;
 	}
 	return "gl";
+}
+
+// Whether Renderer asks for Vulkan. In the app the Video Driver decides that, and a Vulkan choice saved
+// before is put back as the fast renderer it always was there.
+static bool vulkanChosen(void) {
+#ifdef ARQ_N64_STANDALONE
+	if (optionIs(environment, "arq_n64_renderer", "vulkan")) {
+		struct retro_variable fast = { "arq_n64_renderer", "gl" };
+		environment(RETRO_ENVIRONMENT_SET_VARIABLE, &fast);
+		optionsForget();
+	}
+	return false;
+#else
+	return optionIs(environment, "arq_n64_renderer", "vulkan");
+#endif
 }
 
 // The GPU renderers by the option, in the frontend's GL context if it has one, else in the core's own
@@ -935,7 +957,7 @@ static void vulkanDestroy(void) {
 static bool askVulkanContext(void) {
 	unsigned preferred = RETRO_HW_CONTEXT_NONE;
 	environment(RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER, &preferred);
-	if (!strcmp(renderer(), "cpu") || (!optionIs(environment, "arq_n64_renderer", "vulkan") && preferred != RETRO_HW_CONTEXT_VULKAN)) {
+	if (!strcmp(renderer(), "cpu") || (!vulkanChosen() && preferred != RETRO_HW_CONTEXT_VULKAN)) {
 		return false;
 	}
 	hw = (struct retro_hw_render_callback) { 0 };
@@ -1338,7 +1360,7 @@ bool retro_load_game(const struct retro_game_info* info) {
 	showOptions();
 	// The Vulkan renderer when it's the option; a GL frontend's context; with a Vulkan frontend, a GL
 	// context of the core's own for its pictures, else the Vulkan renderer.
-	loadedVulkan = optionIs(environment, "arq_n64_renderer", "vulkan");
+	loadedVulkan = vulkanChosen();
 	rendererTold = false;
 	vulkanContext = loadedVulkan && askVulkanContext();
 	contextGiven = vulkanContext || askHardwareContext();
@@ -1864,7 +1886,7 @@ static void applyOptions(void) {
 		expansionTold = true;
 	}
 	// The graphics context is the frontend's from when the game loaded, so Vulkan comes or goes only then.
-	bool const wantVulkan = optionIs(environment, "arq_n64_renderer", "vulkan");
+	bool const wantVulkan = vulkanChosen();
 	if (wantVulkan == loadedVulkan) {
 		rendererTold = false;
 	} else if ((wantVulkan || !strcmp(renderer(), "gl")) && !rendererTold) {

@@ -16,7 +16,8 @@
 // With FETCH and the coverage model (glr.c CVG_ON), the image's alpha holds the RDP's coverage in its top
 // 3 bits, plus 16 to mark a pixel as drawn (glr.c COVER_DRAWN). Each triangle's samples come from its
 // edges, and the shader decides whether to keep the pixel, blends it and writes its coverage the way
-// rdp.c shadePixel does.
+// rdp.c shadePixel does. WORDS adds the depth image's words as a second target, so the coverage path can
+// test and write depth with the RDP's own rules rather than the GPU's depth test.
 
 // The combine mode's high and low words, the modes (glr.c's MODE_*) and the level of detail. In LOD,
 // bit 0 means it's worked out, 1 that it picks the tiles, 2 sharpen, 3 detail, bits 4-6 hold the
@@ -68,15 +69,26 @@ layout(set = 0, binding = 7) uniform highp sampler2D uTex7;
 #ifdef FETCH
 layout(input_attachment_index = 0, set = 0, binding = 10) uniform subpassInput target;
 #endif
+#ifdef WORDS
+// The depth image's words as the RDP keeps them (glr.c depthWords), read and written where the pixel is.
+layout(input_attachment_index = 1, set = 0, binding = 11) uniform highp usubpassInput words;
+#endif
 
 layout(location = 0) in vec4 vShade;
 layout(location = 1) in vec3 vTex;
-layout(location = 2) flat in uint vSeq;
+// The primitive's number and its depth slope
+layout(location = 2) flat in uvec2 vSeq;
 // The primitive's edges (glr.c coverEdges)
 layout(location = 3) flat in ivec4 vEdges0;
 layout(location = 4) flat in ivec4 vEdges1;
+// Its depth (rdpTriangleDepth): the value on the major edge at row 0, then its steps per row, across and
+// down
+layout(location = 5) flat in ivec4 vDepth;
 
 layout(location = 0) out vec4 color;
+#ifdef WORDS
+layout(location = 1) out uvec4 wordOut;
+#endif
 
 // The key's words (hi, lo, modes, lod) and flags, read from the constants or, with DYNAMIC, the push
 // constants.
@@ -89,7 +101,8 @@ uint alphaDither() { return DYNAMIC ? any.flags.y : (FLAGS >> 1u) & 3u; }
 bool compareNoise() { return DYNAMIC ? any.flags.z != 0u : (FLAGS & 8u) != 0u; }
 // The coverage model's modes (glr.c CVG_*): 1 on, 2 samples taken from the edges (otherwise all are in),
 // 4 antialiasing, bits 3-4 cvg_dest, 32 color on coverage, 64 image read, 128 force blend, 256 coverage
-// times alpha, 512 alpha as coverage.
+// times alpha, 512 alpha as coverage. With WORDS: 1024 depth compare, 2048 depth update, bits 12-13 the
+// depth mode.
 uint coverFlags() { return DYNAMIC ? any.flags.w : FLAGS >> 4u; }
 
 vec3 e8(vec3 v) { return floor(v * 255.0 + 0.5); }
@@ -249,7 +262,7 @@ ivec2 rdpPixel() { return ivec2(gl_FragCoord.xy * (1.0 / float(u.scale))); }
 
 uint pixelNoise(uint tag) {
 	uvec2 p = uvec2(rdpPixel());
-	uint h = p.x * 0x9E3779B1u ^ p.y * 0x85EBCA77u ^ vSeq * 0xC2B2AE3Du ^ tag;
+	uint h = p.x * 0x9E3779B1u ^ p.y * 0x85EBCA77u ^ vSeq.x * 0xC2B2AE3Du ^ tag;
 	h ^= h >> 15;
 	h *= 0x2C1B3C6Du;
 	return h ^ (h >> 12);
@@ -441,6 +454,50 @@ int coverage(out bool first, out ivec2 at) {
 	return int(dot(vec4(inA), vec4(1.0)) + dot(vec4(inB), vec4(1.0)));
 }
 
+#ifdef WORDS
+// The depth image's words (rdp.c zCompress and zDecompress): 18 bits of depth kept as a 3-bit exponent and
+// an 11-bit mantissa from bit 2. The low 2 bits and the 2 hidden bits (here bits 16-17) hold the depth
+// slope's code.
+const int zShift[8] = int[8](6, 5, 4, 3, 2, 1, 0, 0);
+const int zBase[8] = int[8](0, 0x20000, 0x30000, 0x38000, 0x3C000, 0x3E000, 0x3F000, 0x3F800);
+int zDecompress(int v) {
+	int e = (v >> 13) & 7;
+	return zBase[e] + (((v >> 2) & 0x7FF) << zShift[e]);
+}
+// The highest set bit of v, from 1 up to 2^24, where a float holds it exactly (GLSL ES 3.00 has no findMSB).
+int topBit(int v) { return (floatBitsToInt(float(v)) >> 23) - 127; }
+int zCompress(int z) {
+	// The exponent counts the depth's top bits that are set, up to 7.
+	int clear = (~z >> 11) & 0x7F;
+	int e = clear == 0 ? 7 : 6 - topBit(clear);
+	return ((e << 11) | (((z - zBase[e]) >> zShift[e]) & 0x7FF)) << 2;
+}
+int dzEncode(int v) {
+	return ((v & 0xFF00) != 0 ? 8 : 0) | ((v & 0xF0F0) != 0 ? 4 : 0) | ((v & 0xCCCC) != 0 ? 2 : 0) | ((v & 0xAAAA) != 0 ? 1 : 0);
+}
+int highestBit(int v) { return v != 0 ? 1 << topBit(v) : 0; }
+// The pixel's depth as rdp.c works it out at its first sample in (at): down the major edge to the row,
+// back by the edge's fraction of a pixel, then across. The arithmetic wraps as the RDP's does.
+int pixelDepth(ivec2 at) {
+	ivec2 p = ivec2(gl_FragCoord.xy);
+	int dh = vEdges0.y, dx = vDepth.z, dy = vDepth.w;
+	bool offset = ((vEdges1.w & 0x10000) != 0) == (dh < 0);
+	int xh = int(uint(vEdges0.x) + uint(p.y << 2) * uint(dh) + (offset ? 3u * uint(dh) : 0u));
+	int diff = 0;
+	if (offset) {
+		int deh = vDepth.y & ~0x1FF, dyh = dy & ~0x1FF;
+		diff = deh - (deh >> 2) - dyh + (dyh >> 2);
+	}
+	uint v = uint(vDepth.x) + uint(p.y) * uint(vDepth.y);
+	uint row = ((v & ~0x1FFu) + uint(diff) - uint((xh >> 7) & 0xFF) * uint((dx >> 8) & ~1)) & ~0x3FFu;
+	int z = int(row + uint(dx) * uint(p.x - (xh >> 15)));
+	z = ((z >> 10) << 2) + at.x * (dx >> 10) + at.y * (dy >> 10);
+	// rdp.c clampZ: 19 bits, then clamped to 18.
+	z = (((z >> 5) - 0x20000) << 13 >> 13) + 0x20000;
+	return clamp(z, 0, 0x3FFFF);
+}
+#endif
+
 // The RDP's bit-serial divider for an antialiased blend (rdp.c blendDivide). d holds the top bits of the
 // factors' sum and n those of the blended sum.
 vec3 divideBits(int d, ivec3 n) {
@@ -460,14 +517,15 @@ vec3 blendPick(int sel, vec3 pixel, vec3 memory) {
 	return sel == 0 ? pixel : sel == 1 ? memory : sel == 2 ? e8(u.blend.rgb) : e8(u.fog.rgb);
 }
 // rdp.c blendColor in its integers (all 0-255 here): P * A + M * (B + 1) over 32, or divided by the
-// factors' sum through the divider. Memory alpha as B shifts the factors. A's shift is taken as 0
-// because the GPU's depth keeps no slope to compare with.
-vec3 rdpBlend(int sel, vec3 pixel, float pixelA, vec3 memory, float memoryA, float shadeA, bool divide, int shiftB) {
+// factors' sum through the divider. Memory alpha as B shifts the factors by the depth slopes'
+// difference, which only WORDS knows for A.
+vec3 rdpBlend(int sel, vec3 pixel, float pixelA, vec3 memory, float memoryA, float shadeA, bool divide, int shiftA, int shiftB) {
 	int sa = (sel >> 2) & 3, sb = (sel >> 6) & 3;
 	float a = sa == 0 ? pixelA : sa == 1 ? e8(u.fog.a) : sa == 2 ? shadeA : 0.0;
 	float b = sb == 0 ? 255.0 - a : sb == 1 ? memoryA : sb == 2 ? 255.0 : 0.0;
 	float fa = floor(a * 0.125), fb = floor(b * 0.125);
 	if (sb == 1) {
+		fa = floor(fa * exp2(-float(shiftA)));
 		fa -= mod(fa, 4.0);
 		fb = floor(fb * exp2(-float(shiftB)));
 		fb += 3.0 - mod(fb, 4.0);
@@ -631,9 +689,6 @@ void main() {
 			}
 			if (reference < (compareNoise() ? float(pixelNoise(6u) & 255u) : e8(u.blend.a))) discard;
 		}
-		// Antialiasing keeps a pixel with any coverage left. Without it the first sample decides, as the
-		// GPU's rasterizer already has.
-		if (aa && cvg == 0) discard;
 		// The image's pixel. Its coverage comes from the image with image read and is full otherwise, and a
 		// 16-bit image keeps 5 bits.
 		vec4 image = subpassLoad(target);
@@ -641,15 +696,60 @@ void main() {
 		float memA = float(memCvg * 32);
 		vec3 memory = floor(image.rgb * 255.0 + 0.5);
 		if (image16) memory = vec3((ivec3(memory) >> 3) << 3);
-		// Antialiasing doesn't blend over a pixel where the coverage would wrap past full. The depth's
-		// "farther" is taken as true, since the GPU's depth test has passed.
+		// Antialiasing doesn't blend over a pixel where the coverage would wrap past full. Without WORDS
+		// the depth's "farther" is taken as true, since the GPU's depth test has passed.
 		bool overflow = cvg + memCvg >= 8, forceBlend = (cf & 128u) != 0u;
 		bool blend = forceBlend || (!overflow && aa);
-		int shiftB = (vEdges1.w >> 17) & 7;
+		int shiftA = 0, shiftB = (vEdges1.w >> 17) & 7;
+#ifdef WORDS
+		// rdp.c's depth test against the word the image keeps. Its slope widens the test, and the slopes'
+		// difference shifts the blender's factors.
+		uint zFlags = (cf >> 10u) & 15u;
+		int z = 0, dzEnc = 0;
+		if ((zFlags & 3u) != 0u) {
+			z = pixelDepth(sampleAt);
+			dzEnc = dzEncode(int(vSeq.y));
+		}
+		if ((zFlags & 1u) != 0u) {
+			int stored = int(subpassLoad(words).x), word = stored & 0xFFFF;
+			int oz = zDecompress(word), rawDzMem = (word & 3) << 2 | ((stored >> 16) & 3), dzMem = 1 << rawDzMem;
+			shiftA = clamp(dzEnc - rawDzMem, 0, 4);
+			shiftB = clamp(rawDzMem - dzEnc, 0, 4);
+			bool coplanar = false;
+			int exponent = (word >> 13) & 7;
+			if (exponent < 3) {
+				if (dzMem != 0x8000) {
+					dzMem = max(dzMem << 1, 16 >> exponent);
+				} else {
+					coplanar = true;
+					dzMem = 0xFFFF;
+				}
+			}
+			int dzNew = highestBit((int(vSeq.y) | dzMem) & 0xFFFF), dzShifted = dzNew << 3;
+			bool farther = coplanar || z + dzShifted >= oz, infront = z < oz, nearer = coplanar || z - dzShifted <= oz, isMax = oz == 0x3FFFF;
+			blend = forceBlend || (!overflow && aa && farther);
+			int zMode = int(zFlags >> 2u);
+			bool pass = isMax || (overflow ? infront : nearer);
+			if (zMode == 1 && infront && farther && overflow) {
+				// Interpenetration scales the coverage by how far in front it is.
+				int e = dzEncode(dzNew & 0xFFFF);
+				cvg = ((((oz >> e) - (z >> e)) & 15) * cvg >> 3) & 15;
+				pass = true;
+			} else if (zMode == 2) {
+				pass = infront || isMax;
+			} else if (zMode == 3) {
+				pass = farther && nearer && !isMax;
+			}
+			if (!pass) discard;
+		}
+#endif
+		// Antialiasing keeps a pixel with any coverage left. Without it the first sample decides, as the
+		// GPU's rasterizer already has.
+		if (aa && cvg == 0) discard;
 		vec3 pixel = floor(combined.rgb * 255.0 + 0.5);
 		// The first of two cycles always blends, without the divide, and its result becomes the last
 		// cycle's pixel.
-		if (cycleType == 1) pixel = rdpBlend(first, pixel, alpha, memory, memA, shadeA, false, shiftB);
+		if (cycleType == 1) pixel = rdpBlend(first, pixel, alpha, memory, memA, shadeA, false, shiftA, shiftB);
 		vec3 o;
 		if ((cf & 32u) != 0u && !overflow) {
 			// Color on coverage: until the coverage wraps, the result is M (usually memory).
@@ -658,7 +758,7 @@ void main() {
 			// No blend, or an opaque pixel blended with A and 1 - A: the result is P.
 			o = blendPick(last & 3, pixel, memory);
 		} else {
-			o = rdpBlend(last, pixel, alpha, memory, memA, shadeA, !forceBlend, shiftB);
+			o = rdpBlend(last, pixel, alpha, memory, memA, shadeA, !forceBlend, shiftA, shiftB);
 		}
 		color.rgb = o / 255.0;
 		if (ditherOn) color.rgb = dither(color.rgb, ditherMatrix(modes), image16);
@@ -669,6 +769,9 @@ void main() {
 		int kept = dest == 0 ? (blend ? cvg + memCvg : cvg - 1) : dest == 1 ? (cvg + memCvg) & 7 : dest == 2 ? 7 : memCvg;
 		kept = (kept & 8) != 0 ? 7 : kept & 7;
 		color.a = float(kept * 32 + 16) / 255.0;
+#ifdef WORDS
+		if ((zFlags & 2u) != 0u) wordOut = uvec4(uint(zCompress(z) | dzEnc >> 2) | uint(dzEnc & 3) << 16u);
+#endif
 		return;
 	}
 	if (!coverOn && cycleType < 2) {

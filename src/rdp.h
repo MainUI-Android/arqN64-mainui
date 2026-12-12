@@ -167,10 +167,16 @@ void rdpLastCombined(struct N64*, struct RDP*, const uint64_t* w, int op);
 // that encoding, and the blender's shifts for memory alpha compare against it.
 int rdpTriangleDz(const uint64_t* w, int op);
 int rdpDzEncode(int dz);
+// A triangle's depth for working it out per pixel as the RDP does: its value on the major edge at row 0
+// (the command's start stepped back there), and its steps per row along that edge, across and down. All
+// zero for a triangle without depth.
+void rdpTriangleDepth(const uint64_t* w, int op, int32_t out[4]);
 // The depth image's depth at a pixel, 0 to 1.
 float rdpDepthAt(struct N64*, struct RDP*, int x, int y);
 // The same in the depth image at zAddr, width pixels a row.
 float rdpDepthIn(struct N64*, uint32_t zAddr, uint32_t width, int x, int y);
+// The word the RDP keeps for that pixel: the halfword in RDRAM, with its two hidden bits from bit 16.
+uint32_t rdpDepthWord(struct N64*, uint32_t zAddr, uint32_t width, int x, int y);
 
 // The RGBA8 texels (red in the low byte) of a tile's first w x h, as the samplers read TMEM.
 void rdpTileImage(struct RDP*, int tile, int w, int h, bool convert, uint32_t* out);

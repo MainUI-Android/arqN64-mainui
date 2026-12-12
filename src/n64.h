@@ -390,7 +390,8 @@ struct N64 {
 	int accuracy;
 	bool compat;
 	// mle and hle behave like the emulators hacks were made on where retail games can't tell: PI DMA
-	// copies between the exact addresses (odd ones too), and a blanked VI window shows the picture.
+	// copies between the exact addresses (odd ones too), and a blanked VI window shows the picture
+	// until the game sets a window of its own.
 	bool emulatorLike;
 	// HLE accuracy puts speed first: the host's FPU arithmetic, and no cache tags or data.
 	bool fast;
@@ -399,6 +400,8 @@ struct N64 {
 	bool rspPlainTiming;
 	// The RSP is being caught up: its own accesses to the shared registers must not catch it up again.
 	bool catchingUp;
+	// The game has set a VI window of its own, so an empty one now means the screen is blanked.
+	bool viWindowShown;
 	// The RSP on its own thread (rspthread.c), or none; it is caught up a window at a time, from when
 	// the CPU reaches rspWindowAt.
 	struct RspThread* rspThread;

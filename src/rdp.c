@@ -1550,6 +1550,13 @@ static struct Attributes attributes(const uint64_t* w, int op) {
 	return a;
 }
 
+void rdpTriangleDepth(const uint64_t* w, int op, int32_t out[4]) {
+	struct Attributes a = attributes(w, op);
+	struct Edges e = edges(w);
+	out[0] = (int32_t) ((uint32_t) a.v[7] - (uint32_t) (e.yh >> 2) * (uint32_t) a.de[7]);
+	out[1] = a.de[7], out[2] = a.dx[7], out[3] = a.dy[7];
+}
+
 // The attributes on scanline y at pixel *baseX: stepped down the major edge a line at a time, then
 // back along x by the edge's fraction of a pixel (latched on the last sub-scanline when the major
 // edge leans away from the triangle).
@@ -3751,23 +3758,30 @@ bool rdpGpuHires(struct N64* n, uint32_t origin, int stride, bool wide, int rows
 	struct Gpu* g = n->rdp && n->rdp->gpu ? n->rdp->gpu : NULL;
 	int const size = wide ? 3 : 2;
 	uint32_t const bytes = wide ? 4 : 2;
+	// The picture is in the image starting nearest below origin. Games keep their color images back
+	// to back, so one before it also reaches origin within its rows, where it never drew.
+	int best = -1, top = 0, left = 0;
 	for (int i = 0; g && g->hiScale > 1 && i < GPU_HI_IMAGES; ++i) {
 		struct GpuHi* h = &g->hi[i];
-		if (!h->used || h->width != stride || h->size != size || origin < h->addr || (origin - h->addr) % bytes) {
+		if (!h->used || h->width != stride || h->size != size || origin < h->addr || (origin - h->addr) % bytes ||
+		    (best >= 0 && h->addr <= g->hi[best].addr)) {
 			continue;
 		}
 		uint32_t const offset = (origin - h->addr) / bytes;
-		int const top = (int) (offset / (uint32_t) stride), left = (int) (offset % (uint32_t) stride);
-		if (top + rows > GPU_HI_ROWS) {
+		int const row = (int) (offset / (uint32_t) stride);
+		if (row + rows > GPU_HI_ROWS) {
 			continue;
 		}
-		gpuUse(n);
-		hiRefresh(n, g, h);
-		*base = (int) (hiSlot(g) * (size_t) i);
-		*x = left * g->hiScale, *y = top * g->hiScale;
-		return true;
+		best = i, top = row, left = (int) (offset % (uint32_t) stride);
 	}
-	return false;
+	if (best < 0) {
+		return false;
+	}
+	gpuUse(n);
+	hiRefresh(n, g, &g->hi[best]);
+	*base = (int) (hiSlot(g) * (size_t) best);
+	*x = left * g->hiScale, *y = top * g->hiScale;
+	return true;
 }
 
 // Returns the GPU RDP's buffers, with its copy of RDRAM [addr, addr + len) and those bytes' hidden bits
@@ -4019,6 +4033,11 @@ float rdpDepthAt(struct N64* n, struct RDP* r, int x, int y) {
 float rdpDepthIn(struct N64* n, uint32_t zAddr, uint32_t width, int x, int y) {
 	uint32_t a = (zAddr + ((uint32_t) y * width + (uint32_t) x) * 2) & (RDRAM_SIZE - 2);
 	return (float) zDecompress((uint16_t) (n->rdram[a] << 8 | n->rdram[a + 1])) / 0x3FFFF;
+}
+
+uint32_t rdpDepthWord(struct N64* n, uint32_t zAddr, uint32_t width, int x, int y) {
+	uint32_t a = (zAddr + ((uint32_t) y * width + (uint32_t) x) * 2) & (RDRAM_SIZE - 2);
+	return (uint32_t) (n->rdram[a] << 8 | n->rdram[a + 1]) | (uint32_t) (n->hidden[a >> 1] & 3) << 16;
 }
 
 // Creates the GPU RDP or GPU renderer if it's wanted and doesn't exist yet. Their programs and pipelines

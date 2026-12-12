@@ -144,6 +144,7 @@ static void start(struct N64* n) {
 	n->compat = n->accuracy == ACCURACY_MLE;
 	n->opCycles = 1;
 	n->emulatorLike = n->accuracy != ACCURACY_LLE;
+	n->viWindowShown = false;
 	n->rspPlainTiming = n->accuracy != ACCURACY_LLE;
 	// n64RunField turns on the fast CPU after the first fields.
 	n->fast = false;
@@ -634,9 +635,9 @@ static bool viSetup(struct N64* n, struct ViSetup* s) {
 	int hStart = (v[9] >> 16) & 0x3FF, hEnd = v[9] & 0x3FF;
 	int vStart = (v[10] >> 16) & 0x3FF, vEnd = v[10] & 0x3FF;
 	uint32_t xScale = v[12] & 0xFFF, yScale = v[13] & 0xFFF;
-	// In mle accuracy, an empty window (osViBlack) shows the picture anyway in the TV type's
-	// usual one, as emulators that draw the RDP's image directly do.
-	if (n->emulatorLike && (hEnd <= hStart || vEnd <= vStart)) {
+	// In mle and hle an empty window still shows the picture in the TV type's usual window, for hacks
+	// that never set one. Once the game has set a window of its own, an empty one is osViBlack.
+	if (n->emulatorLike && !n->viWindowShown && (hEnd <= hStart || vEnd <= vStart)) {
 		bool pal = n->fieldCycles == hwCycles(n, CPU_HZ / 50);
 		hStart = pal ? 0x80 : 0x6C, hEnd = pal ? 0x300 : 0x2EC;
 		vStart = pal ? 0x5F : 0x25, vEnd = pal ? 0x239 : 0x1FF;

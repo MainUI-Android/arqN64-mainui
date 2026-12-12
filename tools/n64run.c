@@ -128,6 +128,31 @@ static void writeGpuPicture(struct N64* n, const char* path) {
 	}
 }
 
+// The GPU renderer's picture as it drew it, at its scale.
+static void writeGlPicture(struct N64* n, const char* path) {
+	struct GfxTexture* glPicture;
+	int gx, gy, gw, gh;
+	if (!n64GlPicture(n, &glPicture, &gx, &gy, &gw, &gh)) {
+		return;
+	}
+	int k = n->glrScale;
+	uint32_t* image = malloc((size_t) gw * gh * k * k * 4);
+	FILE* f = fopen(path, "wb");
+	if (image && f && glrRead(n, glPicture, gx, gy, gw, gh, image)) {
+		fprintf(f, "P6\n%d %d\n255\n", gw * k, gh * k);
+		for (int y = 0; y < gh * k; ++y) {
+			for (int x = 0; x < gw * k; ++x) {
+				uint32_t c = image[(size_t) y * gw * k + x];
+				fputc(c & 255, f), fputc((c >> 8) & 255, f), fputc((c >> 16) & 255, f);
+			}
+		}
+	}
+	if (f) {
+		fclose(f);
+	}
+	free(image);
+}
+
 static void writePicture(struct N64* n, const char* path) {
 	static uint32_t picture[640 * 480];
 	int w, h;
@@ -501,6 +526,12 @@ int main(int argc, char** argv) {
 			snprintf(path, sizeof(path), "%s-%05d.ppm", getenv("N64HISHOT"), f + 1);
 			writeGpuPicture(n, path);
 		}
+		// N64GLSHOTS=prefix: the GPU renderer's picture at its scale at the same fields.
+		if (getenv("N64GLSHOTS") && takeShot) {
+			char path[1024];
+			snprintf(path, sizeof(path), "%s-%05d.ppm", getenv("N64GLSHOTS"), f + 1);
+			writeGlPicture(n, path);
+		}
 		if (getenv("N64SHOTS") && takeShot) {
 			char path[1024];
 			snprintf(path, sizeof(path), "%s-%05d.ppm", getenv("N64SHOTS"), f + 1);
@@ -600,25 +631,8 @@ int main(int argc, char** argv) {
 		}
 	}
 	// N64GLSHOT=path: saves the GPU renderer's picture as it drew it (at N64_GL_SCALE) as a PPM.
-	struct GfxTexture* glPicture;
-	int gx, gy, gw, gh;
-	if (getenv("N64GLSHOT") && n64GlPicture(n, &glPicture, &gx, &gy, &gw, &gh)) {
-		int k = n->glrScale;
-		uint32_t* image = malloc((size_t) gw * gh * k * k * 4);
-		FILE* f = fopen(getenv("N64GLSHOT"), "wb");
-		if (image && f && glrRead(n, glPicture, gx, gy, gw, gh, image)) {
-			fprintf(f, "P6\n%d %d\n255\n", gw * k, gh * k);
-			for (int y = 0; y < gh * k; ++y) {
-				for (int x = 0; x < gw * k; ++x) {
-					uint32_t c = image[(size_t) y * gw * k + x];
-					fputc(c & 255, f), fputc((c >> 8) & 255, f), fputc((c >> 16) & 255, f);
-				}
-			}
-		}
-		if (f) {
-			fclose(f);
-		}
-		free(image);
+	if (getenv("N64GLSHOT")) {
+		writeGlPicture(n, getenv("N64GLSHOT"));
 	}
 	rdpWait(n);
 	if (n->cheat.flash && n->cheat.dirty && getenv("N64CHEATFLASH")) {
