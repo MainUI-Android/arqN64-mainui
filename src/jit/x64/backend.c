@@ -177,7 +177,7 @@ struct Jit {
 	// Outside mle the D-cache holds the data cached accesses use; with HLE accuracy (fast)
 	// there are no caches.
 	bool cacheData, fast, plainCount;
-	// FLE (Fastest): cycles counted in runs, and no load interlocks, address checks or FPU result
+	// FLE (Turbo): cycles counted in runs, and no load interlocks, address checks or FPU result
 	// fix-ups.
 	bool fle;
 	// The RDRAM the console has (ramSize, 4 MiB without the Expansion Pak): past it, the bus's.
@@ -266,7 +266,7 @@ static void fpuCall(struct Jit* j, uint32_t op) {
 }
 
 // An SSE instruction on xmm registers 0-7: prefix (F3 single, F2 double, 66 or none), 0F, op.
-static void xSse(struct Emitter* e, uint8_t prefix, uint8_t op, int xmm, struct Opnd rm, int width) {
+static void jitSse(struct Emitter* e, uint8_t prefix, uint8_t op, int xmm, struct Opnd rm, int width) {
 	if (prefix) {
 		e8(e, prefix);
 	}
@@ -434,12 +434,12 @@ static void fpuFast(struct Jit* j, uint32_t op) {
 			xAluRR(e, X_SUB, 4, R(RCX), RAX);
 			xAluI(e, X_AND, 4, R(RCX), 3);
 			xShiftI(e, X_SHL, 4, R(RCX), 13);
-			xSse(e, 0, 0xAE, 3, CPU_AT(mxcsr), 4);
+			jitSse(e, 0, 0xAE, 3, CPU_AT(mxcsr), 4);
 			xLoad(e, 4, RDX, CPU_AT(mxcsr));
 			xAluI(e, X_AND, 4, R(RDX), (int32_t) ~0x6000u);
 			xAluRR(e, X_OR, 4, R(RDX), RCX);
 			xStore(e, 4, CPU_AT(mxcsr), RDX);
-			xSse(e, 0, 0xAE, 2, CPU_AT(mxcsr), 4);
+			jitSse(e, 0, 0xAE, 2, CPU_AT(mxcsr), 4);
 			patchHere(e, same);
 		}
 		return;
@@ -462,8 +462,8 @@ static void fpuFast(struct Jit* j, uint32_t op) {
 		xAluRR(e, X_XOR, 4, R(RAX), RAX);
 		xAluRR(e, X_XOR, 4, R(RCX), RCX);
 		xAluRR(e, X_XOR, 4, R(RDX), RDX);
-		xSse(e, prefix, 0x10, 0, fpr(j, dbl, fs), 4);
-		xSse(e, dbl ? 0x66 : 0, 0x2E, 0, fpr(j, dbl, ft), 4);
+		jitSse(e, prefix, 0x10, 0, fpr(j, dbl, fs), 4);
+		jitSse(e, dbl ? 0x66 : 0, 0x2E, 0, fpr(j, dbl, ft), 4);
 		xSetcc(e, CC_B, R(RAX));
 		xSetcc(e, CC_NP, R(RCX));
 		xSetcc(e, CC_E, R(RDX));
@@ -489,8 +489,8 @@ static void fpuFast(struct Jit* j, uint32_t op) {
 	}
 	if (fmt == 20) {
 		// CVT.S.W and CVT.D.W.
-		xSse(e, func == 32 ? 0xF3 : 0xF2, 0x2A, 0, fprS(j, fs), 4);
-		xSse(e, func == 32 ? 0xF3 : 0xF2, 0x11, 0, out, 4);
+		jitSse(e, func == 32 ? 0xF3 : 0xF2, 0x2A, 0, fprS(j, fs), 4);
+		jitSse(e, func == 32 ? 0xF3 : 0xF2, 0x11, 0, out, 4);
 		xLoad(e, func == 32 ? 4 : 8, RAX, out);
 		fastResult(e, func == 33, fpr(j, func == 33, fd), j->fle);
 		return;
@@ -513,31 +513,31 @@ static void fpuFast(struct Jit* j, uint32_t op) {
 		return;
 	case 13:
 		// TRUNC.W: out of range or NaN gives the most negative word, as toWord and the host do.
-		xSse(e, prefix, 0x2C, RAX, fpr(j, dbl, fs), 4);
+		jitSse(e, prefix, 0x2C, RAX, fpr(j, dbl, fs), 4);
 		xStore(e, 4, fprS(j, fd), RAX);
 		return;
 	case 0x24:
 		// CVT.W: rounded as FCR31 says, the host's rounding mode kept the same by CTC1.
-		xSse(e, prefix, 0x2D, RAX, fpr(j, dbl, fs), 4);
+		jitSse(e, prefix, 0x2D, RAX, fpr(j, dbl, fs), 4);
 		xStore(e, 4, fprS(j, fd), RAX);
 		return;
 	case 0x20:
 	case 0x21:
 		// CVT.S.D and CVT.D.S.
-		xSse(e, prefix, 0x5A, 0, fpr(j, dbl, fs), 4);
-		xSse(e, dbl ? 0xF3 : 0xF2, 0x11, 0, out, 4);
+		jitSse(e, prefix, 0x5A, 0, fpr(j, dbl, fs), 4);
+		jitSse(e, dbl ? 0xF3 : 0xF2, 0x11, 0, out, 4);
 		xLoad(e, dbl ? 4 : 8, RAX, out);
 		fastResult(e, !dbl, fpr(j, !dbl, fd), j->fle);
 		return;
 	}
 	static const uint8_t ops[5] = { 0x58, 0x5C, 0x59, 0x5E, 0x51 };
 	if (func == 4) {
-		xSse(e, prefix, 0x51, 0, fpr(j, dbl, fs), 4);
+		jitSse(e, prefix, 0x51, 0, fpr(j, dbl, fs), 4);
 	} else {
-		xSse(e, prefix, 0x10, 0, fpr(j, dbl, fs), 4);
-		xSse(e, prefix, ops[func], 0, fpr(j, dbl, ft), 4);
+		jitSse(e, prefix, 0x10, 0, fpr(j, dbl, fs), 4);
+		jitSse(e, prefix, ops[func], 0, fpr(j, dbl, ft), 4);
 	}
-	xSse(e, prefix, 0x11, 0, out, 4);
+	jitSse(e, prefix, 0x11, 0, out, 4);
 	xLoad(e, width, RAX, out);
 	fastResult(e, dbl, fpr(j, dbl, fd), j->fle);
 }
@@ -601,8 +601,8 @@ static void fpuInline(struct Jit* j, uint32_t op) {
 			bad[badCount++] = xJcc(e, CC_A, NULL);
 		}
 		xAluRR(e, X_XOR, 4, R(RDX), RDX);
-		xSse(e, dbl ? 0xF2 : 0xF3, 0x10, 0, fprAt(fs), 4);
-		xSse(e, dbl ? 0x66 : 0, 0x2E, 0, fprAt(ft), 4);
+		jitSse(e, dbl ? 0xF2 : 0xF3, 0x10, 0, fprAt(fs), 4);
+		jitSse(e, dbl ? 0x66 : 0, 0x2E, 0, fprAt(ft), 4);
 		// Less (CF) and equal (ZF) as asked, into bit 23.
 		if (func & 4) {
 			xSetcc(e, CC_B, R(RDX));
@@ -653,19 +653,19 @@ static void fpuInline(struct Jit* j, uint32_t op) {
 		patchHere(e, stalled);
 		// The host's flags cleared, the operation, its flags: anything but inexact goes the other way.
 		struct Opnd const csr = M(RSP, -8), out = M(RSP, -16);
-		xSse(e, 0, 0xAE, 3, csr, 4);
+		jitSse(e, 0, 0xAE, 3, csr, 4);
 		xAluI(e, X_AND, 4, csr, ~0x3F);
-		xSse(e, 0, 0xAE, 2, csr, 4);
+		jitSse(e, 0, 0xAE, 2, csr, 4);
 		static const uint8_t ops[4] = { 0x58, 0x5C, 0x59, 0x5E };
 		uint8_t const prefix = dbl ? 0xF2 : 0xF3;
-		xSse(e, prefix, 0x10, 0, fprAt(fs), 4);
-		xSse(e, prefix, ops[func], 0, fprAt(ft), 4);
-		xSse(e, 0, 0xAE, 3, csr, 4);
+		jitSse(e, prefix, 0x10, 0, fprAt(fs), 4);
+		jitSse(e, prefix, ops[func], 0, fprAt(ft), 4);
+		jitSse(e, 0, 0xAE, 3, csr, 4);
 		xLoad(e, 4, RDI, csr);
 		xTestI(e, 4, R(RDI), 0x1F);
 		bad[badCount++] = xJcc(e, CC_NE, NULL);
 		// A denormal result (exact, so no underflow flag).
-		xSse(e, prefix, 0x11, 0, out, 4);
+		jitSse(e, prefix, 0x11, 0, out, 4);
 		xLoad(e, width, RAX, out);
 		fpuNormal(e, dbl, &bad[badCount]);
 		badCount += 2;

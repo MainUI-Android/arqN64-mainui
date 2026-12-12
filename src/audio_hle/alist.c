@@ -347,8 +347,9 @@ void alist_envmix_exp(
         ramps[1].target = (target[1] << 16);
         exp_rates[0]    = rate[0];
         exp_rates[1]    = rate[1];
-        exp_seq[0]      = (vol[0] * rate[0]);
-        exp_seq[1]      = (vol[1] * rate[1]);
+        /* vol * rate can pass 32 bits: it wraps, as the built code always did */
+        exp_seq[0]      = (int32_t)((uint32_t)vol[0] * (uint32_t)rate[0]);
+        exp_seq[1]      = (int32_t)((uint32_t)vol[1] * (uint32_t)rate[1]);
     } else {
         wet             = *(int16_t *)(save_buffer +  0); /* 0-1 */
         dry             = *(int16_t *)(save_buffer +  2); /* 2-3 */

@@ -9,7 +9,7 @@ emulated from its command stream. The only per-game data is what a cartridge can
 itself, such as its save chip. It is exact where a game can see it (interrupt order, DMA and VI
 timing, RSP behaviour) and simplified only where it can't.
 
-Its four Accuracy modes run from Accurate, cycle for cycle, to Fastest. Fast, the default, puts speed
+Its four Accuracy modes run from Accurate, cycle for cycle, to Turbo. Fast, the default, puts speed
 first. Please report problems in Issues.
 
 ## Legal
@@ -57,7 +57,7 @@ effect while the game runs, the Expansion Pak's when the game restarts.
 
 | Category | Option | Values (default first) |
 | --- | --- | --- |
-| System | Accuracy | Fast (HLE), Fastest (FLE), Balanced (MLE), Accurate (LLE) |
+| System | Accuracy | Fast (HLE), Turbo (FLE), Balanced (MLE), Accurate (LLE) |
 | | Overclock | Off, 1.5x, 2x, 2.5x, 3x, 4x |
 | | Frame Skip | Off, Auto, Every Other Frame |
 | | Expansion Pak (at the next restart) | Auto, On, Off |
@@ -98,7 +98,7 @@ effect while the game runs, the Expansion Pak's when the game restarts.
 
 ### System
 
-- **Accuracy.** Fastest: Fast with shortcuts (looser CPU timing); some effects may differ. Fast: the
+- **Accuracy.** Turbo: Fast with shortcuts (looser CPU timing); some effects may differ. Fast: the
   built-in audio microcodes and loose timing. Balanced: each game's own audio microcode and closer
   timing. Accurate: cycle for cycle. Graphics follow Graphics Microcode in every mode.
 - **Frame Skip.** Leaves frames undrawn and shows the one before again. Auto skips only when the
@@ -228,7 +228,7 @@ follows ROCKNIX's other standalone emulators' folders.
 - **Balanced** (MLE) runs each game's own audio microcode with closer timing, and the graphics as
   Graphics Microcode says.
 - **Fast** (HLE), the default, uses the core's own audio microcodes and looser timing.
-- **Fastest** (FLE) takes shortcuts in the CPU's timing on top of Fast; some effects may differ.
+- **Turbo** (FLE, the fastest level of emulation) takes shortcuts in the CPU's timing on top of Fast; some effects may differ.
 - The CPU and GPU renderers draw exactly what the RDP would, at the console's resolution. The GL
   renderer is faster and can draw above it, but isn't exact.
 - Save states are deterministic, so rewind and run-ahead stay in step. They are about 10 MB, or
@@ -251,7 +251,7 @@ with the CPU renderer, which is exact (the GL renderer is faster), over the firs
 power-on with no input. Full speed is 60. The games are four well-known commercial ones: a 3D
 platformer, an action adventure, a kart racer and a first-person shooter.
 
-| Game | Fastest | Fast | Balanced | Accurate |
+| Game | Turbo | Fast | Balanced | Accurate |
 | --- | --- | --- | --- | --- |
 | 3D platformer | 220 | 190 | 142 | 140 |
 | Action adventure | 183 | 164 | 87 | 86 |

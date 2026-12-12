@@ -147,8 +147,8 @@ static struct retro_core_option_v2_category optionCategories[] = {
 // the options that do nothing with the others' values.
 static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "arq_n64_accuracy", "Accuracy", NULL,
-	  "Fastest and Fast put speed first; Balanced runs each game's own audio code; Accurate is cycle-exact.",
-	  NULL, "system", { { "fle", "Fastest (FLE)" }, { "hle", "Fast (HLE)" }, { "mle", "Balanced (MLE)" }, { "lle", "Accurate (LLE)" }, { NULL, NULL } }, "hle" },
+	  "Fast is the default. Turbo adds shortcuts for slow devices that may glitch some games. Balanced runs each game's own audio code; Accurate is cycle-exact.",
+	  NULL, "system", { { "fle", "Turbo (FLE)" }, { "hle", "Fast (HLE)" }, { "mle", "Balanced (MLE)" }, { "lle", "Accurate (LLE)" }, { NULL, NULL } }, "hle" },
 	{ "arq_n64_overclock", "Overclock", NULL,
 	  "A faster CPU, RSP and RDP for less slowdown and shorter loading.",
 	  NULL, "system", { { "1", "Off" }, { "1.5", "1.5x" }, { "2", "2x" }, { "2.5", "2.5x" }, { "3", "3x" }, { "4", "4x" }, { NULL, NULL } }, "1" },
@@ -203,7 +203,7 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 	  "Opaque triangles reach half a pixel further, closing cracks the background shows through.",
 	  NULL, "video_gl", { { "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL } }, "disabled" },
 	{ "arq_n64_gl_coverage", "Edge Coverage", NULL,
-	  "The console's own edge antialiasing, worked out as the N64 does (with framebuffer fetch). Auto: at Native only, where it's exact, and off in Fastest; on an Adreno 610 it costs a demanding game about 12% of its speed on OpenGL and 4% on Vulkan, and much more at higher resolutions.",
+	  "The console's own edge antialiasing, worked out as the N64 does (with framebuffer fetch). Auto: at Native only, where it's exact, and off in Turbo; on an Adreno 610 it costs a demanding game about 12% of its speed on OpenGL and 4% on Vulkan, and much more at higher resolutions.",
 	  NULL, "video_gl", { { "auto", "Auto (Native Only)" }, { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "auto" },
 	{ "arq_n64_gl_shaders", "Shader Accuracy", NULL,
 	  "Fast: simpler shaders for weak GPUs; colors and textures can differ slightly from the console.",
@@ -586,7 +586,7 @@ unsigned retro_api_version(void) {
 }
 
 void retro_get_system_info(struct retro_system_info* info) {
-	*info = (struct retro_system_info) { "arqN64", "1.6", "n64|z64|v64|ndd", false, false };
+	*info = (struct retro_system_info) { "arqN64", "1.6.1", "n64|z64|v64|ndd", false, false };
 }
 
 void retro_get_system_av_info(struct retro_system_av_info* info) {
@@ -1350,6 +1350,10 @@ bool retro_load_game(const struct retro_game_info* info) {
 		if (preferred == RETRO_HW_CONTEXT_VULKAN) {
 			contextGiven = vulkanContext = askVulkanContext();
 		}
+	}
+	// Vulkan picked where the frontend can't give it: the same GPU renderer runs in its GL context instead.
+	if (loadedVulkan && !vulkanContext && contextGiven) {
+		notify("Renderer: Vulkan isn't available, so it draws with GL");
 	}
 	chooseRenderer();
 	memcpy(game, info->data, info->size);
