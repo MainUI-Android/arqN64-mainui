@@ -303,8 +303,8 @@ static void bgVertices(struct N64* n, struct Hle* h, uint32_t w0, uint32_t w1) {
 		if ((h->geometry & GEOM_LIGHTING) && hleRd16(n, r + 6) >= 0) {
 			bgLight(h, v, e, dirs);
 		}
-		if (h->geometry & GEOM_TEXTURE_GEN) {
-			// Always spherical, G_TEXTURE_GEN_LINEAR or not.
+		if ((h->geometry & GEOM_TEXTURE_GEN) && (h->geometry & GEOM_LIGHTING)) {
+			// Always spherical, G_TEXTURE_GEN_LINEAR or not; only with lighting, as hleVertexFinish takes it.
 			float gx = dot3(e, dirs[h->lights]), gy = dot3(e, dirs[h->lights + 1]);
 			s = (gx + 1.0f) * 512.0f;
 			t = (gy + 1.0f) * 512.0f;

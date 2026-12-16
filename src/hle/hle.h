@@ -157,7 +157,7 @@ struct Hle {
 	bool texOn;
 	// Fog: alpha = clamp(z/w * fogMul + fogOffset, 0, 255).
 	float fogMul, fogOffset;
-	// G_MW_CLIP's ratio: x and y clip at that many times w.
+	// G_MW_CLIP's ratio for +x: x clips at that many times w (the other planes: clipRatios).
 	float clipRatio;
 	// The RDP's other modes as the list set them (high word without its command byte, and low word).
 	uint32_t modeH, modeL;
@@ -200,6 +200,9 @@ struct Hle {
 	// middle, and small texture rectangles about the color image's (imageWidth); rectHalf: a squeezed
 	// rectangle's second word (its steps) comes next.
 	float squeeze;
+	// G_MW_CLIP's ratios for -x, -y and +y, each its own plane's. Set again by each task, as clipRatio is,
+	// from the microcode's data.
+	float clipRatios[3];
 	uint32_t imageWidth;
 	bool rectHalf, rectFlip;
 	// A graphics task drawn here that yielded: its time left, for when the scheduler starts it again.
@@ -363,11 +366,13 @@ void hleVertexPosition(struct N64* n, const struct Hle* h, uint32_t a, struct Ve
 // generation a normal's three signed bytes, normalized, and alpha): alpha is byte 3 / 255 always.
 // Lighting: the ambient colour plus each light's colour times the normal's dot product with its
 // direction (from dirs) where that is above 0, each channel clamped to 1. Without lighting the bytes
-// / 255. Texture generation replaces *s and *t with hleTexGen's, from the normal's dot products with
-// the two lookats (dirs' rows lights and lights + 1); F3DFLX's sets alpha with hleFlxAlpha instead.
+// / 255. Texture generation, with lighting on too, replaces *s and *t with hleTexGen's, from the normal's
+// dot products with the two lookats (dirs' rows lights and lights + 1); F3DFLX's sets alpha with
+// hleFlxAlpha instead, lighting or not.
 void hleVertexColour(struct N64* n, const struct Hle* h, struct Vertex* v, uint32_t ca, float dirs[][3], float* s, float* t);
-// The texture coordinates: s and t (s10.5 from the vertex, or texels when generated, which F3DFLX's
-// aren't) times G_TEXTURE's scales (and 1/32 unless generated); then fog's alpha with fog on.
+// The texture coordinates: s and t (s10.5 from the vertex, or texels when generated: texture generation
+// and lighting both on, not F3DFLX) times G_TEXTURE's scales (and 1/32 unless generated); then fog's
+// alpha with fog on.
 void hleVertexFinish(const struct Hle* h, struct Vertex* v, float s, float t);
 // c / 255.0f, correctly rounded, for each byte c.
 extern const float hleUnit255[256];
@@ -450,14 +455,15 @@ void hleTaskStart(struct N64* n, struct Hle* h, uint32_t hash, int family);
 // The families the modules run wholly, each task from its task block (OSTask, 64 bytes, big-endian,
 // from DMEM 0xFC0): zsort.c FAMILY_ZSORT's and FAMILY_ZSORTB's, turbo3d.c FAMILY_TURBO3D's and
 // FAMILY_T3DUX's, f5a.c FAMILY_F5A's, f5b.c FAMILY_F5B's. Before one the core has reset: segments 0;
-// the S2DEX state words 0; clipRatio 2; the modelview depth 0, modelview and projection identity,
-// mvp; geometry 0; texOn false, texScaleS and texScaleT 1; lights 1; the lookats (1, 0, 0) and
-// (0, 1, 0); modeH 0x080CFF and modeL 0; spriteMode false; the output empty; fifoStart and fifoEnd
-// from the task's output buffer (0 when it has none); sp 0; rejectedNow false; oddTriangles 0; why
-// empty; the S2DEX 2D matrix identity; dry. After it: with rejectedNow set the task goes to the RSP
-// (its output dropped); otherwise the output is sent and the task ends, or waits while h->waiting is
-// set. A waiting FAMILY_ZSORTB task waits for the CPU's signal: the core continues it
-// (hleZsortResume) at the CPU's next write of SP_STATUS's signals, or after 2^20 cycles.
+// the S2DEX state words 0; clipRatio and clipRatios as the microcode's data has them (2 for most); the
+// modelview depth 0, modelview and projection identity, mvp; geometry 0; texOn false, texScaleS and
+// texScaleT 1; lights 1; the lookats (1, 0, 0) and (0, 1, 0); modeH 0x080CFF and modeL 0; spriteMode
+// false; the output empty; fifoStart and fifoEnd from the task's output buffer (0 when it has none);
+// sp 0; rejectedNow false; oddTriangles 0; why empty; the S2DEX 2D matrix identity; dry. After it:
+// with rejectedNow set the task goes to the RSP (its output dropped); otherwise the output is sent and
+// the task ends, or waits while h->waiting is set. A waiting FAMILY_ZSORTB task waits for the CPU's
+// signal: the core continues it (hleZsortResume) at the CPU's next write of SP_STATUS's signals, or
+// after 2^20 cycles.
 void hleZsortTask(struct N64* n, struct Hle* h, const uint8_t* task, bool dry);
 void hleZsortResume(struct N64* n, struct Hle* h);
 void hleTurbo3dTask(struct N64* n, struct Hle* h, const uint8_t* task, bool dry);

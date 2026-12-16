@@ -967,6 +967,33 @@ static bool emitCop0(struct Jit* j, uint32_t op) {
 		}
 		return true;
 	}
+	// Status inline when only IE and the interrupt mask change and no interrupt comes due, as
+	// libultra's interrupt disable and restore do (a 1996 arcade racer runs them about 650,000 times a
+	// second in its main loop); anything else in C, where a write may leave the mode compiled code runs
+	// in or take an interrupt. FLE keeps C, as its cycles are counted at the exits.
+	if ((rs == 0x04 || rs == 0x05) && rd == CP0_STATUS && !j->fle) {
+		int t = readReg(j, rt);
+		aLogicImm(e, A_AND_IMM, 1, t, 0xFFF7FFFF);
+		aLdr(e, 0, CPU, CPU_OFF(cop0) + 8 * CP0_STATUS);
+		aDp(e, A_EOR, 3, 0, 1, S_LSL, 0);
+		aLogicImm(e, A_AND_IMM, 3, 3, 0xFFFF00FF);
+		aLogicImm(e, A_AND_IMM, 3, 3, 0xFFFFFFFE);
+		slowSite(j->slow, aCbnz(e, 3, NULL), &j->cache);
+		// Due: IE set, EXL and ERL clear, and a pending interrupt that the mask lets in.
+		uint8_t* off = aTbz(e, 1, 0, NULL);
+		aLogicImm(e, A_ANDS_IMM, ZR, 1, 6);
+		uint8_t* held = aBcond(e, C_NE, NULL);
+		aLdr(e, 2, CPU, CPU_OFF(cop0) + 8 * CP0_CAUSE);
+		aDp(e, A_AND, 2, 2, 1, S_LSL, 0);
+		aLogicImm(e, A_AND_IMM, 2, 2, 0xFF00);
+		slowSite(j->slow, aCbnz(e, 2, NULL), &j->cache);
+		patchHere(e, off);
+		patchHere(e, held);
+		aStrX(e, t, CPU, CPU_OFF(cop0) + 8 * CP0_LATCH);
+		aStrX(e, 1, CPU, CPU_OFF(cop0) + 8 * CP0_STATUS);
+		aStrb(e, ZR, CPU, CPU_OFF(intHold));
+		return true;
+	}
 	// Status in C: a write may leave the mode compiled code runs in.
 	if ((rs != 0x04 && rs != 0x05) || (rd != CP0_EPC && rd != CP0_ERROREPC)) {
 		return false;

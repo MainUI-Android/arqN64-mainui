@@ -272,6 +272,13 @@ static inline void position(struct N64* n, struct Mvp mvp, uint32_t a, struct Ve
 #endif
 }
 
+// Whether a vertex's texture coordinates are generated: the microcodes generate them in their lighting
+// code, so G_TEXTURE_GEN does nothing with lighting off (a fighting game's title logo, unlit strips
+// drawn with it left on from the shiny metal behind, kept its own coordinates). F3DFLX's makes alpha.
+static inline bool generated(const struct Hle* h) {
+	return (h->geometry & GEOM_TEXTURE_GEN) && (h->geometry & GEOM_LIGHTING) && !h->flx;
+}
+
 // A vertex's colour from the four bytes at ca (or its normal, lit), and texture coordinates generated
 // (hleTexGen) or F3DFLX's alpha (hleFlxAlpha).
 static inline void colour(struct N64* n, const struct Hle* h, struct Vertex* v, uint32_t ca, float dirs[][3], float* s, float* t) {
@@ -296,7 +303,7 @@ static inline void colour(struct N64* n, const struct Hle* h, struct Vertex* v, 
 		}
 		if ((h->geometry & GEOM_TEXTURE_GEN) && h->flx) {
 			v->a = hleFlxAlpha(n, h, e);
-		} else if (h->geometry & GEOM_TEXTURE_GEN) {
+		} else if (generated(h)) {
 			const float* lx = dirs[h->lights], * ly = dirs[h->lights + 1];
 			float gx = e[0] * lx[0] + e[1] * lx[1] + e[2] * lx[2];
 			float gy = e[0] * ly[0] + e[1] * ly[1] + e[2] * ly[2];
@@ -309,7 +316,7 @@ static inline void colour(struct N64* n, const struct Hle* h, struct Vertex* v, 
 
 // Texture coordinates are s10.5 (generated ones texels), scaled by G_TEXTURE; then fog.
 static inline void finish(const struct Hle* h, struct Vertex* v, float s, float t) {
-	float unit = (h->geometry & GEOM_TEXTURE_GEN) && !h->flx ? 1 : 1 / 32.0f;
+	float unit = generated(h) ? 1 : 1 / 32.0f;
 	v->s = s * h->texScaleS * unit;
 	v->t = t * h->texScaleT * unit;
 	if (h->geometry & GEOM_FOG) {
@@ -342,6 +349,22 @@ static void loadVertices(struct N64* n, struct Hle* h, uint32_t a, int first, in
 // kept by moving it in clip space at its own w).
 // G_MW_MATRIX: a word into the combined matrix as the microcode keeps it (16 s15.16 elements, their
 // integer halves then their fractions): two elements' integer or fraction halves.
+// G_MW_CLIP's words, one a plane: -x at 0x04, -y at 0x0C, +x at 0x14, +y at 0x1C (the negative planes'
+// ratios as they are, the positive ones' negated; the other words between them are their high halves).
+static void clipWord(struct Hle* h, int offset, uint32_t w1) {
+	int const value = offset >= 0x14 ? -(int16_t) w1 : (int16_t) w1;
+	float const ratio = (float) (value > 0 ? value : 1);
+	if (offset == 0x04) {
+		h->clipRatios[0] = ratio;
+	} else if (offset == 0x0C) {
+		h->clipRatios[1] = ratio;
+	} else if (offset == 0x14) {
+		h->clipRatio = ratio;
+	} else if (offset == 0x1C) {
+		h->clipRatios[2] = ratio;
+	}
+}
+
 static void insertMatrix(struct Hle* h, int where, uint32_t value) {
 	if ((where & 3) || where > 0x3C) {
 		return;
@@ -584,8 +607,9 @@ static void drawTriangle(struct N64* n, struct Hle* h, int i0, int i1, int i2) {
 	poly[0][0] = h->v[i0], poly[0][1] = h->v[i1], poly[0][2] = h->v[i2];
 	int cur = 0;
 	// Planes as (x, y, z, w) weights: near, then x and y within the clip ratio's screens.
-	float const r = h->clipRatio, rx = r > wide ? r : wide;
-	float const planes[5][4] = { { 0, 0, 1, 1 }, { 1, 0, 0, rx }, { -1, 0, 0, rx }, { 0, 1, 0, r }, { 0, -1, 0, r } };
+	float const nx = h->clipRatios[0] > wide ? h->clipRatios[0] : wide, px = h->clipRatio > wide ? h->clipRatio : wide;
+	float const ny = h->clipRatios[1], py = h->clipRatios[2];
+	float const planes[5][4] = { { 0, 0, 1, 1 }, { 1, 0, 0, nx }, { -1, 0, 0, px }, { 0, 1, 0, ny }, { 0, -1, 0, py } };
 	// NoN skips the near plane only for a triangle wholly in front of the eye (one reaching behind it is
 	// clipped there as usual: one game's floors).
 	bool const noNear = h->noNear && poly[0][0].w > 0 && poly[0][1].w > 0 && poly[0][2].w > 0;
@@ -593,7 +617,7 @@ static void drawTriangle(struct N64* n, struct Hle* h, int i0, int i1, int i2) {
 	bool inside = true;
 	for (int k = 0; k < 3 && inside; ++k) {
 		const struct Vertex* v = &poly[0][k];
-		inside = isfinite(v->z) && (noNear || v->z + v->w + 1e-4f * fabsf(v->w) >= 0) && fabsf(v->x) <= rx * v->w && fabsf(v->y) <= r * v->w;
+		inside = isfinite(v->z) && (noNear || v->z + v->w + 1e-4f * fabsf(v->w) >= 0) && -v->x <= nx * v->w && v->x <= px * v->w && -v->y <= ny * v->w && v->y <= py * v->w;
 	}
 	for (int p = inside ? 5 : 0; p < 5 && count >= 3; ++p) {
 		const float* pl = planes[p];
@@ -1008,11 +1032,14 @@ struct UcodeSeen {
 	int family;
 	bool noNear;
 	uint32_t flags;
+	// The clip ratios the microcode's data starts with: -x, -y, +x, +y.
+	float clip[4];
 	uint8_t bytes[0x1000 + 1024];
 };
 
 static const struct UcodeSeen* ucodeSeen(struct N64* n, uint32_t code, uint32_t data, uint32_t size);
 static void useUcode(struct Hle* h, const struct UcodeSeen* s);
+static void clipPlanes(struct UcodeSeen* s, uint32_t length, const char* name);
 static void ucodeName(struct N64* n, uint32_t code, uint32_t data, uint32_t dataSize, char* out, size_t size);
 
 // G_LOAD_UCODE: the list goes on in another microcode (its data named by G_RDPHALF_1); F3DEX's takes
@@ -1204,8 +1231,8 @@ static void runList(struct N64* n, struct Hle* h, uint32_t pc) {
 					h->lights = l > LIGHTS ? LIGHTS : l;
 				} else if (index == 0x0A && offset % 24 == 0) {
 					setLightColor(h, offset / 24, w1);
-				} else if (index == 4 && offset == 0x14) {
-					h->clipRatio = (float) (-(int16_t) w1 > 0 ? -(int16_t) w1 : 1);
+				} else if (index == 4) {
+					clipWord(h, offset, w1);
 				} else if (index == 6) {
 					h->segments[(offset / 4) & 15] = w1 & 0xFFFFFF;
 				} else if (index == 8) {
@@ -1403,8 +1430,8 @@ static void runList(struct N64* n, struct Hle* h, uint32_t pc) {
 				} else if (index == 2) {
 					int l = (int) (((w1 - 0x80000000u) >> 5) - 1);
 					h->lights = l < 0 ? 0 : l > LIGHTS ? LIGHTS : l;
-				} else if (index == 4 && offset == 0x14) {
-					h->clipRatio = (float) (-(int16_t) w1 > 0 ? -(int16_t) w1 : 1);
+				} else if (index == 4) {
+					clipWord(h, offset, w1);
 				} else if (index == 6) {
 					h->segments[(offset / 4) & 15] = w1 & 0xFFFFFF;
 				} else if (index == 8) {
@@ -1527,13 +1554,14 @@ void hleUcodeName(struct N64* n, char* out, size_t size) {
 	ucodeName(n, be32(task + 0x10) & 0xFFFFFF, be32(task + 0x18) & 0xFFFFFF, be32(task + 0x1C), out, size);
 }
 
-// The NoN microcodes, and the modules' flags, by name.
+// The NoN microcodes, the clip ratios their data starts with, and the modules' flags, by name.
 static void ucodeFlags(struct N64* n, struct UcodeSeen* s, uint32_t code, uint32_t data, uint32_t size) {
 	char text[48];
 	ucodeName(n, code, data, size, text, sizeof(text));
 	const char* name = gfxName(text);
 	s->flags = name ? hleNamedFlags(name) : 0;
 	s->noNear = name && strstr(name, ".NoN");
+	clipPlanes(s, size < 0x1000 ? size : 0x1000, name);
 }
 
 static int family(struct N64* n, uint32_t code, uint32_t data, uint32_t size);
@@ -1549,6 +1577,32 @@ static bool sameBytes(const struct N64* n, uint32_t addr, const uint8_t* bytes, 
 		}
 	}
 	return true;
+}
+
+// The clip ratios an F3DEX 1.x microcode (F3DEX, F3DLX, F3DLP) starts with: its data holds the clip
+// planes at 0x70 as (x, y, z, w) weights of a vertex inside when their sum is not negative: -x
+// (1, 0, 0, ratio), -y (0, 1, 0, ratio), +x (1, 0, 0, -ratio), +y (0, 1, 0, -ratio), where G_MW_CLIP's
+// words land (their low halves, at 0x76, 0x7E, 0x86 and 0x8E), and its vertices' guard band is w
+// times the -x plane's ratio. Most builds start with ratio 2; a 1997 racer's F3DLX starts with 1, so
+// its triangles end at the screen's edges and none reach past its color image. Fast3D's data and the
+// others' are laid out otherwise, and the .Rej builds reject what they would clip: 2 for them.
+static void clipPlanes(struct UcodeSeen* s, uint32_t length, const char* name) {
+	s->clip[0] = s->clip[1] = s->clip[2] = s->clip[3] = 2;
+	if (s->family != FAMILY_F3DEX || length < 0x90 || (name && strstr(name, ".Rej"))) {
+		return;
+	}
+	int16_t h[16];
+	for (int i = 0; i < 16; ++i) {
+		h[i] = (int16_t) (s->bytes[0x70 + 2 * i] << 8 | s->bytes[0x70 + 2 * i + 1]);
+	}
+	static const int16_t xyz[12] = { 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 1, 0 };
+	bool match = h[3] > 0 && h[7] > 0 && h[11] < 0 && h[15] < 0;
+	for (int i = 0; i < 4 && match; ++i) {
+		match = h[4 * i] == xyz[3 * i] && h[4 * i + 1] == xyz[3 * i + 1] && h[4 * i + 2] == xyz[3 * i + 2];
+	}
+	if (match) {
+		s->clip[0] = h[3], s->clip[1] = h[7], s->clip[2] = -h[11], s->clip[3] = -h[15];
+	}
 }
 
 static const struct UcodeSeen* ucodeSeen(struct N64* n, uint32_t code, uint32_t data, uint32_t size) {
@@ -2082,7 +2136,7 @@ bool hleGraphics(struct N64* n, bool dry) {
 	h->dry = dry;
 	memset(h->segments, 0, sizeof(h->segments));
 	memset(h->objStatus, 0, sizeof(h->objStatus));
-	h->clipRatio = 2;
+	h->clipRatios[0] = seen->clip[0], h->clipRatios[1] = seen->clip[1], h->clipRatio = seen->clip[2], h->clipRatios[2] = seen->clip[3];
 	const char* widescreen = n->settings ? n->settings("N64_WIDESCREEN") : getenv("N64_WIDESCREEN");
 	h->squeeze = !widescreen ? 1 : !strcmp(widescreen, "16:9") ? 0.75f : !strcmp(widescreen, "16:10") ? 1 / 1.2f : 1;
 	h->rectHalf = false;

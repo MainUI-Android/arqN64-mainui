@@ -131,7 +131,8 @@ struct DrawState {
 	// The image's pixels read (image read, or memory in the blender).
 	bool readsImage;
 	int blendB;
-	// Memory as P: 1 with a per-pixel A, 2 with a constant one (blendConstant).
+	// Memory as P: 1 with a per-pixel A, 2 with a constant one (blendConstant), 3 as M too with B 1 - A,
+	// which keeps the image as it is (memory times A plus memory times 1 - A).
 	int memoryFirst;
 	float blendConstant;
 	// The scissor's left and right for the coverage (DrawUniforms.cover).
@@ -1209,6 +1210,9 @@ static void flushBatch(struct N64* n, struct Glr* g) {
 		st.colorSrc = st.alphaSrc = st.alphaDst = GFX_ONE;
 		st.colorDst = blend == 4 ? GFX_SRC_ALPHA : blend == 5 ? GFX_CONSTANT_ALPHA : blend == 0 ? GFX_ONE_MINUS_SRC_ALPHA : blend == 3 ? GFX_ZERO : GFX_ONE;
 	}
+	if (blend == 6) {
+		st.colorSrc = st.alphaSrc = GFX_ZERO;
+	}
 	if (blend == 5) {
 		gfxBlendColor(d, (const float[4]) { 0, 0, 0, s->blendConstant });
 	}
@@ -1328,7 +1332,11 @@ static bool drawState(struct N64* n, struct Glr* g, struct RDP* r, bool textured
 	s.readsImage = r->imageRead || first[0] == 1 || first[2] == 1 || last[0] == 1 || last[2] == 1;
 	s.blendOn = cycleType < 2 && r->forceBlend && blendMemory;
 	s.blendB = last[3];
-	if (cycleType < 2 && r->forceBlend && memoryFirst) {
+	if (cycleType < 2 && last[0] == 1 && last[2] == 1 && last[3] == 0) {
+		// Memory both ways, blending or not: the pixel stays as it was (a 1996 jet-ski racer's menu
+		// boxes, which only mark coverage, came out black where the GPU blends).
+		s.memoryFirst = 3;
+	} else if (cycleType < 2 && r->forceBlend && memoryFirst) {
 		s.memoryFirst = last[1] == 1 || last[1] == 3 ? 2 : 1;
 		s.blendConstant = last[1] == 1 ? (r->fog.a >> 3) / 32.0f : 0;
 		modes |= MODE_BLEND_MEMORY_FIRST | (s.memoryFirst == 2 ? MODE_BLEND_CONSTANT : 0);
