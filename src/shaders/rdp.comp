@@ -411,8 +411,12 @@ ivec4 texel(int t, int s, int tt) {
 	if (HAS_T4 && size == 0) {
 		int a = (base + (s >> 1)) ^ swap;
 		int v = int((s & 1) != 0 ? tmemByte(a) & 15u : tmemByte(a) >> 4);
-		if (format == 2 || tlut) {
+		if (tlut) {
 			return tlutColor(tileField(t, T_PALETTE) << 4 | v);
+		}
+		if (format == 2) {
+			int i = tileField(t, T_PALETTE) << 4 | v;
+			return ivec4(i, i, i, i);
 		}
 		if (format == 3) {
 			int i = (v >> 1) << 5 | (v >> 1) << 2 | (v >> 2);
@@ -423,7 +427,7 @@ ivec4 texel(int t, int s, int tt) {
 	}
 	if (HAS_T8 && size == 1) {
 		int v = int(tmemByte((base + s) ^ swap));
-		if (format == 2 || tlut) {
+		if (tlut) {
 			return tlutColor(v);
 		}
 		if (format == 3) {

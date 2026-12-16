@@ -270,17 +270,20 @@ static inline __attribute__((always_inline)) struct Color tlutColor(struct RDP* 
 // What a tile's texels are, from its size and format and the TLUT modes: each kind has its own
 // sampler, so the fetches inside one don't test them again.
 enum TexelKind {
-	TK_I4, TK_IA4, TK_CI4, TK_CI4_IA, TK_I8, TK_IA8, TK_CI8, TK_CI8_IA,
+	TK_I4, TK_IA4, TK_CI4, TK_CI4_IA, TK_CI4_RAW, TK_I8, TK_IA8, TK_CI8, TK_CI8_IA,
 	TK_YUV16, TK_IA16, TK_CI16, TK_CI16_IA, TK_RGBA16, TK_RGBA32,
 };
 
+// Only the TLUT mode sends texels through the palette: color-indexed ones without it are their index in
+// all four channels (4-bit ones with the tile's palette number above), which a game drawing a shadow
+// into an 8-bit image and blending with it as an alpha mask depends on.
 static enum TexelKind texelKind(const struct RDP* r, const struct Tile* t) {
 	bool tlut = (r->otherModes >> 47) & 1, ia = (r->otherModes >> 46) & 1;
 	switch (t->size) {
 	case 0:
-		return t->format == 2 || tlut ? (ia ? TK_CI4_IA : TK_CI4) : t->format == 3 ? TK_IA4 : TK_I4;
+		return tlut ? (ia ? TK_CI4_IA : TK_CI4) : t->format == 2 ? TK_CI4_RAW : t->format == 3 ? TK_IA4 : TK_I4;
 	case 1:
-		return t->format == 2 || tlut ? (ia ? TK_CI8_IA : TK_CI8) : t->format == 3 ? TK_IA8 : TK_I8;
+		return tlut ? (ia ? TK_CI8_IA : TK_CI8) : t->format == 3 ? TK_IA8 : TK_I8;
 	case 2:
 		return t->format == 1 ? TK_YUV16 : t->format == 3 ? TK_IA16 : tlut ? (ia ? TK_CI16_IA : TK_CI16) : TK_RGBA16;
 	}
@@ -291,11 +294,15 @@ static inline __attribute__((always_inline)) struct Color texel(struct RDP* r, c
 	uint32_t base = t->tmem * 8 + tt * t->line * 8;
 	uint32_t swap = tt & 1 ? 4 : 0;
 	switch (kind) {
-	case TK_I4: case TK_IA4: case TK_CI4: case TK_CI4_IA: {
+	case TK_I4: case TK_IA4: case TK_CI4: case TK_CI4_IA: case TK_CI4_RAW: {
 		uint32_t a = (base + (s >> 1)) ^ swap;
 		int v = s & 1 ? tmemByte(r, a) & 15 : tmemByte(r, a) >> 4;
 		if (kind == TK_CI4 || kind == TK_CI4_IA) {
 			return tlutColor(r, t->palette << 4 | v, kind == TK_CI4_IA);
+		}
+		if (kind == TK_CI4_RAW) {
+			int i = t->palette << 4 | v;
+			return (struct Color) { i, i, i, i };
 		}
 		if (kind == TK_IA4) {
 			int i = (v >> 1) << 5 | (v >> 1) << 2 | (v >> 2);
@@ -438,7 +445,7 @@ static void sample(struct RDP* r, int tileIndex, int s, int t, bool filter, stru
 	bool bilerp = filter && ((r->otherModes >> 52) & 3) < 2;
 	switch (texelKind(r, tile)) {
 #define SAMPLE_AS(kind) case kind: *out = sampleAs(r, tile, s, t, bilerp, kind); return;
-	SAMPLE_AS(TK_I4) SAMPLE_AS(TK_IA4) SAMPLE_AS(TK_CI4) SAMPLE_AS(TK_CI4_IA) SAMPLE_AS(TK_I8) SAMPLE_AS(TK_IA8)
+	SAMPLE_AS(TK_I4) SAMPLE_AS(TK_IA4) SAMPLE_AS(TK_CI4) SAMPLE_AS(TK_CI4_IA) SAMPLE_AS(TK_CI4_RAW) SAMPLE_AS(TK_I8) SAMPLE_AS(TK_IA8)
 	SAMPLE_AS(TK_CI8) SAMPLE_AS(TK_CI8_IA) SAMPLE_AS(TK_YUV16) SAMPLE_AS(TK_IA16) SAMPLE_AS(TK_CI16) SAMPLE_AS(TK_CI16_IA)
 	SAMPLE_AS(TK_RGBA16)
 #undef SAMPLE_AS
@@ -507,6 +514,7 @@ void rdpTileImage(struct RDP* r, int tileIndex, int w, int h, bool converted, ui
 	case TK_IA4: tileImageKind(r, t, w, h, converted, out, TK_IA4); break;
 	case TK_CI4: tileImageKind(r, t, w, h, converted, out, TK_CI4); break;
 	case TK_CI4_IA: tileImageKind(r, t, w, h, converted, out, TK_CI4_IA); break;
+	case TK_CI4_RAW: tileImageKind(r, t, w, h, converted, out, TK_CI4_RAW); break;
 	case TK_I8: tileImageKind(r, t, w, h, converted, out, TK_I8); break;
 	case TK_IA8: tileImageKind(r, t, w, h, converted, out, TK_IA8); break;
 	case TK_CI8: tileImageKind(r, t, w, h, converted, out, TK_CI8); break;
@@ -1288,7 +1296,7 @@ static void textureRect(struct N64* n, struct RDP* r, uint64_t w0, uint64_t w1, 
 	if (cycleType == 2 && !lastOnly) {
 		switch (texelKind(r, &r->tile[tile & 7])) {
 #define COPY_AS(kind) case kind: copyRect(n, r, tile, s0, t0, dsdx, dtdy, flip, cx0, cy0, x0, y0, x1, y1, kind); return;
-		COPY_AS(TK_I4) COPY_AS(TK_IA4) COPY_AS(TK_CI4) COPY_AS(TK_CI4_IA) COPY_AS(TK_I8) COPY_AS(TK_IA8) COPY_AS(TK_CI8)
+		COPY_AS(TK_I4) COPY_AS(TK_IA4) COPY_AS(TK_CI4) COPY_AS(TK_CI4_IA) COPY_AS(TK_CI4_RAW) COPY_AS(TK_I8) COPY_AS(TK_IA8) COPY_AS(TK_CI8)
 		COPY_AS(TK_CI8_IA) COPY_AS(TK_YUV16) COPY_AS(TK_IA16) COPY_AS(TK_CI16) COPY_AS(TK_CI16_IA) COPY_AS(TK_RGBA16)
 #undef COPY_AS
 		default:
@@ -4033,6 +4041,10 @@ float rdpDepthAt(struct N64* n, struct RDP* r, int x, int y) {
 float rdpDepthIn(struct N64* n, uint32_t zAddr, uint32_t width, int x, int y) {
 	uint32_t a = (zAddr + ((uint32_t) y * width + (uint32_t) x) * 2) & (RDRAM_SIZE - 2);
 	return (float) zDecompress((uint16_t) (n->rdram[a] << 8 | n->rdram[a + 1])) / 0x3FFFF;
+}
+
+uint16_t rdpDepthCompress(int z) {
+	return zCompress(z < 0 ? 0 : z > 0x3FFFF ? 0x3FFFF : z);
 }
 
 uint32_t rdpDepthWord(struct N64* n, uint32_t zAddr, uint32_t width, int x, int y) {

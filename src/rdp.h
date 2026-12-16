@@ -177,6 +177,8 @@ float rdpDepthAt(struct N64*, struct RDP*, int x, int y);
 float rdpDepthIn(struct N64*, uint32_t zAddr, uint32_t width, int x, int y);
 // The word the RDP keeps for that pixel: the halfword in RDRAM, with its two hidden bits from bit 16.
 uint32_t rdpDepthWord(struct N64*, uint32_t zAddr, uint32_t width, int x, int y);
+// An 18-bit depth as a depth image keeps it (its dz bits 0).
+uint16_t rdpDepthCompress(int z);
 
 // The RGBA8 texels (red in the low byte) of a tile's first w x h, as the samplers read TMEM.
 void rdpTileImage(struct RDP*, int tile, int w, int h, bool convert, uint32_t* out);

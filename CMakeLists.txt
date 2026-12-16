@@ -57,7 +57,7 @@ target_link_libraries(n64 arqulators-emit arqulators-common m Threads::Threads $
 enable_language(CXX)
 include(arqulators/cmake/gfx.cmake)
 arqulators_gfx()
-arqulators_spirv(n64 src/shaders/draw.vert src/shaders/draw.frag src/shaders/blit.vert src/shaders/blit.frag src/shaders/depth.frag)
+arqulators_spirv(n64 src/shaders/draw.vert src/shaders/draw.frag src/shaders/blit.vert src/shaders/blit.frag src/shaders/depth.frag src/shaders/depthread.frag)
 # Compute shaders for the GPU RDP (rdp.c) and the GPU VI (n64.c).
 arqulators_spirv(n64 src/shaders/rdp.comp src/shaders/vi.comp src/shaders/gather.comp src/shaders/apply.comp src/shaders/hifill.comp)
 # More draw.frag variants: one that writes the primitive's depth (DEPTH), one that reads the image where

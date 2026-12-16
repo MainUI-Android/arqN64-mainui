@@ -218,6 +218,9 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "arq_n64_gl_fb_effects", "Framebuffer Effects", NULL,
 	  "Fast: effects drawn from the picture (blurs, screen copies) use the last one in memory. Faster on some devices; may lag or glitch.",
 	  NULL, "video_gl", { { "exact", "Exact" }, { "fast", "Fast" }, { NULL, NULL } }, "exact" },
+	{ "arq_n64_gl_decal_depth", "Decal Depth", NULL,
+	  "How the effects a game draws into small images of its own, such as some games' character shadows, meet the ground. Fast skips the depth test, which can spill a shadow past an edge; Exact copies the GPU's depth back, up to a fifth slower in those scenes; Off leaves those shadows missing.",
+	  NULL, "video_gl", { { "fast", "Fast" }, { "exact", "Exact" }, { "disabled", "Off" }, { NULL, NULL } }, "fast" },
 	{ "arq_n64_gl_precompile", "Shader Precompile", NULL,
 	  "Builds the shaders a game used before as it starts, with a progress bar, for fewer stutters while playing.",
 	  NULL, "video_gl", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
@@ -377,6 +380,7 @@ static bool showOptions(void) {
 		{ "arq_n64_crop_left", custom },
 		{ "arq_n64_crop_right", custom },
 		{ "arq_n64_gl_fb_effects", gl },
+		{ "arq_n64_gl_decal_depth", gl },
 		{ "arq_n64_gl_filter", gl },
 		{ "arq_n64_gl_precompile", gl },
 		{ "arq_n64_gl_shaders", gl },
@@ -531,6 +535,9 @@ static const char* settings(const char* name) {
 	if (!strcmp(name, "N64_GL_FB_EFFECTS")) {
 		return optionIs(environment, "arq_n64_gl_fb_effects", "fast") ? "fast" : "exact";
 	}
+	if (!strcmp(name, "N64_GL_DEPTH_BACK")) {
+		return optionIs(environment, "arq_n64_gl_decal_depth", "disabled") ? "0" : optionIs(environment, "arq_n64_gl_decal_depth", "exact") ? "1" : "fast";
+	}
 	if (!strcmp(name, "N64_GL_MSAA")) {
 		const char* v = optionValue(environment, "arq_n64_gl_msaa");
 		return v && strcmp(v, "off") ? v : "0";
@@ -608,7 +615,7 @@ unsigned retro_api_version(void) {
 }
 
 void retro_get_system_info(struct retro_system_info* info) {
-	*info = (struct retro_system_info) { "arqN64", "1.7", "n64|z64|v64|ndd", false, false };
+	*info = (struct retro_system_info) { "arqN64", "1.8.1", "n64|z64|v64|ndd", false, false };
 }
 
 void retro_get_system_av_info(struct retro_system_av_info* info) {
@@ -1196,12 +1203,13 @@ static void showProgress(int done, int total) {
 	}
 }
 
-// What HLE gave up for this game, said once: a graphics microcode it doesn't know (run on the RSP).
+// What HLE gave up for this game, said once: a graphics microcode it doesn't know (run on the RSP). Not
+// when Graphics Microcode is Game's Own, which runs every one there.
 static bool toldRsp;
 
 static void tellFallbacks(void) {
 	char text[160];
-	if (!toldRsp && machine->accuracy == ACCURACY_HLE && machine->stats.gfxRsp) {
+	if (!toldRsp && machine->accuracy == ACCURACY_HLE && !machine->gfxRsp && machine->stats.gfxRsp) {
 		snprintf(text, sizeof(text), "HLE doesn't know this graphics microcode (%s): it runs on the RSP, slower.", machine->stats.gfxRspUcode);
 		notify(text);
 		toldRsp = true;
@@ -1838,7 +1846,7 @@ static bool pakManager(bool shared) {
 static const char* const madeWith[] = { "N64_ACCURACY", "N64_OVERCLOCK", "N64_GPU_SCALE", "N64_GL_SCALE", "N64_GL_SCALING", "N64_SLICE", "N64_RDP_GL",
 	                                    "N64_RDP_GPU", "N64_VI_GPU", "N64_GFX_RSP", "N64_HLE_TIMING", "N64_RSP_THREAD", "N64_GL_FB_EFFECTS",
 	                                    "N64_GL_MSAA", "N64_WIDESCREEN", "N64_GL_FILTER", "N64_GL_SEAL", "N64_GL_SHADERS", "N64_FRAMESKIP",
-	                                    "N64_RDP_THREADS", "N64_GL_COVERAGE" };
+	                                    "N64_RDP_THREADS", "N64_GL_COVERAGE", "N64_GL_DEPTH_BACK" };
 static char madeValues[sizeof(madeWith) / sizeof(*madeWith)][16];
 
 // booted: the Expansion Pak's too, for a machine that boots.

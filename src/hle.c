@@ -1898,10 +1898,9 @@ static void finishTask(struct N64* n, struct Hle* h) {
 	}
 }
 
-void hleSignalled(struct N64* n) {
-	// A graphics task drawn here gives way when the scheduler asks it to yield (signal 0), as its
-	// microcode would at its next command.
-	struct Hle* h = n->hle;
+// A graphics task drawn here gives way when the scheduler asks it to yield (signal 0), as its
+// microcode would at its next command.
+static void yieldIfAsked(struct N64* n, struct Hle* h) {
 	if (h && (n->sp.status & 0x80) && !h->yielding && !h->waiting && !h->stalled && n->sp.hleDoneAt > n->cycles + 4096 &&
 	    be32(&n->sp.mem[0xFC0]) == 1 && be32(&n->sp.mem[0xFF8])) {
 		h->yielding = true;
@@ -1909,6 +1908,11 @@ void hleSignalled(struct N64* n) {
 		n->sp.hleDoneAt = n->cycles + 4096;
 		n64Event(n, n->sp.hleDoneAt);
 	}
+}
+
+void hleSignalled(struct N64* n) {
+	struct Hle* h = n->hle;
+	yieldIfAsked(n, h);
 	// The picture processor, when not busy, answers at once.
 	if (n->hle && n->hle->family == FAMILY_GBPPU && n->hle->waiting && n->sp.hleDoneAt && n->cycles >= n->hle->gbReadyAt) {
 		gbRun(n, n->hle);
@@ -1944,7 +1948,11 @@ bool hleWaiting(struct N64* n) {
 void hleResume(struct N64* n) {
 	struct Hle* h = n->hle;
 	if (h->stalled) {
+		// Asked to yield while it waited on the frozen RDP: it gives way now, as its microcode would
+		// at the next command, rather than running on to its end with the request still up (a 1998 3D
+		// platformer's scheduler then stalls a third of a second and shows its debug timer).
 		finishTask(n, h);
+		yieldIfAsked(n, h);
 		return;
 	}
 	if (h->family == FAMILY_GBPPU) {
