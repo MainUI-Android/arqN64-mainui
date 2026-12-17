@@ -126,6 +126,8 @@ struct RSP {
 	int16_t divIn;
 	uint32_t divOut;
 	bool divDp;
+	// The last value CFC2 or CTC2 moved over the control bus, which selector 3 reads back.
+	uint16_t ctrlBus;
 	// Pipeline timing: the RSP's own clock and when each register's pending result is ready.
 	uint64_t clock;
 	uint64_t scalarReady[32];
@@ -336,6 +338,10 @@ struct N64 {
 
 	struct CPU cpu;
 	struct SP sp;
+	// The libretro core's resampler (the AI's rate to 44.1 kHz): where it is between the last sample
+	// it took and the next, and that last sample, saved with the machine so a loaded state plays the
+	// same sound. Both sit in what was padding (audioLast before ai), so states keep their size.
+	double audioPhase;
 	struct RSP rsp;
 	struct DP dp;
 	struct RDP* rdp;
@@ -360,6 +366,7 @@ struct N64 {
 	uint64_t checkSeq[2][4096];
 	uint32_t checkLen[2];
 	struct VI vi;
+	int16_t audioLast[2];
 	struct AI ai;
 	struct PI pi;
 	struct SI si;

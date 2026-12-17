@@ -68,9 +68,6 @@ static float pictureAspect = 4.0f / 3.0f;
 static unsigned maxScale = 1;
 static int16_t captured[CAPTURE_SAMPLES];
 static int16_t played[OUT_FRAMES * 2];
-// Where resampling is between the last frame kept from the run before and the next.
-static double audioPhase;
-static int16_t audioLast[2];
 static uint8_t saveMemory[SAVE_SIZE];
 // A cheat cartridge loaded (a GameShark or Action Replay, by its file's name): its ROM; its flash, which
 // the frontend keeps as the cartridge's save; the games beside it for Game on Top; and the game on top's
@@ -615,7 +612,7 @@ unsigned retro_api_version(void) {
 }
 
 void retro_get_system_info(struct retro_system_info* info) {
-	*info = (struct retro_system_info) { "arqN64", "1.9", "n64|z64|v64|ndd", false, false };
+	*info = (struct retro_system_info) { "arqN64", "1.9.1", "n64|z64|v64|ndd", false, false };
 }
 
 void retro_get_system_av_info(struct retro_system_av_info* info) {
@@ -1434,8 +1431,8 @@ bool retro_load_game(const struct retro_game_info* info) {
 	struct retro_rumble_interface rumble;
 	setRumble = environment(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble) ? rumble.set_rumble_state : NULL;
 	memset(rumbling, 0, sizeof(rumbling));
-	audioPhase = 0;
-	memset(audioLast, 0, sizeof(audioLast));
+	machine->audioPhase = 0;
+	memset(machine->audioLast, 0, sizeof(machine->audioLast));
 	describeInput();
 	struct retro_audio_buffer_status_callback bufferStatus = { audioBufferStatus };
 	audioBehind = latencySet = false;
@@ -1752,18 +1749,18 @@ static void playAudio(void) {
 	double step = (double) machine->audioRate / OUT_RATE;
 	size_t out = 0;
 	// Frame -1 is the last one before this field's.
-	while (audioPhase < (double) frames - 1 && out < OUT_FRAMES) {
-		long i = (long) (audioPhase + 1) - 1;
-		double f = audioPhase - (double) i;
-		const int16_t* a = i < 0 ? audioLast : &captured[i * 2];
+	while (machine->audioPhase < (double) frames - 1 && out < OUT_FRAMES) {
+		long i = (long) (machine->audioPhase + 1) - 1;
+		double f = machine->audioPhase - (double) i;
+		const int16_t* a = i < 0 ? machine->audioLast : &captured[i * 2];
 		const int16_t* b = &captured[(i + 1) * 2];
 		played[out * 2] = (int16_t) (a[0] + (b[0] - a[0]) * f);
 		played[out * 2 + 1] = (int16_t) (a[1] + (b[1] - a[1]) * f);
 		++out;
-		audioPhase += step;
+		machine->audioPhase += step;
 	}
-	audioPhase -= (double) frames;
-	memcpy(audioLast, &captured[(frames - 1) * 2], sizeof(audioLast));
+	machine->audioPhase -= (double) frames;
+	memcpy(machine->audioLast, &captured[(frames - 1) * 2], sizeof(machine->audioLast));
 	for (size_t done = 0; done < out;) {
 		done += audioBatch(played + done * 2, out - done);
 	}
@@ -2110,6 +2107,10 @@ bool retro_unserialize(const void* data, size_t size) {
 	bool loaded = n64StateLoad(machine, data, size, quickState());
 	if (own) {
 		glesYield();
+	}
+	// The resampler's place as saved; a state from before it was saved has zeros there.
+	if (!(machine->audioPhase >= -1.0 && machine->audioPhase < 4.0)) {
+		machine->audioPhase = 0;
 	}
 	// The state's saves stand (the save file takes them on the next run).
 	saveGiven |= loaded;

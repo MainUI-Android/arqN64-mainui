@@ -190,8 +190,9 @@ static void vectorStore(struct N64* n, uint32_t op) {
 		int index = addr & 7;
 		addr &= ~7u;
 		for (int i = 0; i < 8; ++i) {
-			int b = e + i * 2;
-			uint8_t v = (uint8_t) (vbyte(r, vt, b & 15) << 1 | vbyte(r, vt, (b + 1) & 15) >> 7);
+			// After element 15 the low bit comes from a zero byte, not element 0 (Accu64, hardware).
+			int b = (e + i * 2) & 15;
+			uint8_t v = (uint8_t) (vbyte(r, vt, b) << 1 | (b == 15 ? 0 : vbyte(r, vt, b + 1) >> 7));
 			*dmem(n, addr + ((index + i * 2) & 15)) = v;
 		}
 		return;
@@ -245,11 +246,15 @@ static void cop2(struct N64* n, uint32_t op) {
 			r->r[RT] = (uint32_t) (int32_t) (int16_t) (vbyte(r, RD, e) << 8 | vbyte(r, RD, (e + 1) & 15));
 		}
 		return;
-	// CFC2 and CTC2 name the flags by the register's low two bits; 2 and 3 are both VCE.
+	// CFC2 and CTC2 name the flags by the register's low two bits: VCO, VCC, VCE; 3 names none, and
+	// reads back the last value either moved over the control bus (Accu64, from hardware).
 	case 0x02: {
-		int32_t v = (RD & 3) == 0 ? (int16_t) r->vco : (RD & 3) == 1 ? (int16_t) r->vcc : r->vce;
+		int sel = RD & 3;
+		if (sel != 3) {
+			r->ctrlBus = sel == 0 ? r->vco : sel == 1 ? r->vcc : r->vce;
+		}
 		if (RT) {
-			r->r[RT] = (uint32_t) v;
+			r->r[RT] = sel == 2 ? r->vce : (uint32_t) (int32_t) (int16_t) r->ctrlBus;
 		}
 		return;
 	}
@@ -260,11 +265,12 @@ static void cop2(struct N64* n, uint32_t op) {
 		}
 		return;
 	case 0x06:
+		r->ctrlBus = (uint16_t) r->r[RT];
 		if ((RD & 3) == 0) {
 			r->vco = (uint16_t) r->r[RT];
 		} else if ((RD & 3) == 1) {
 			r->vcc = (uint16_t) r->r[RT];
-		} else {
+		} else if ((RD & 3) == 2) {
 			r->vce = (uint8_t) r->r[RT];
 		}
 		return;

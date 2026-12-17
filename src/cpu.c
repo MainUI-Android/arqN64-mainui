@@ -375,7 +375,7 @@ void cpuReset(struct N64* n) {
 	c->cop0[CP0_STATUS] = 0x34000000;
 	c->cop0[CP0_CONFIG] = 0x7006E463;
 	c->cop0[CP0_PRID] = 0x00000B22;
-	c->cop0[CP0_RANDOM] = 31;
+	c->cop0[CP0_RANDOM] = 0;
 	c->cop0[CP0_EPC] = c->cop0[CP0_ERROREPC] = ~0ull;
 	c->pc = 0xFFFFFFFFBFC00000ull;
 	c->nextPc = c->pc + 4;
@@ -788,12 +788,18 @@ static void tlbWrite(struct N64* n, int i) {
 	}
 }
 
+// Random counts down a cycle at a time from 31, back to 31 after reaching Wired; above 31 Wired lets
+// it wrap through 63 first. A write to Wired restarts it at 31 two cycles on. cop0[CP0_RANDOM] holds
+// the cycle it was 31 (Accu64's Random/Wired matrix, from hardware).
 static uint32_t randomIndex(struct N64* n) {
 	uint32_t wired = n->cpu.cop0[CP0_WIRED] & 63;
+	uint64_t base = n->cpu.cop0[CP0_RANDOM];
+	uint64_t k = n->cycles > base ? n->cycles - base : 0;
 	if (wired > 31) {
-		return 63 - (uint32_t) (n->cycles % 64);
+		uint32_t i = (uint32_t) (k % (96 - wired));
+		return i < 32 ? 31 - i : 63 - (i - 32);
 	}
-	return 31 - (uint32_t) ((n->cycles) % (32 - wired));
+	return 31 - (uint32_t) (k % (32 - wired));
 }
 
 // FLE: a loop polling Count until a time comes (a read soon after the last, at cycles) lets time pass
@@ -845,12 +851,15 @@ static void cop0Write(struct N64* n, int r, uint64_t v) {
 	case 27:
 	case CP0_TAGHI:
 		return;
+	// Context and XContext share one PTEBase: either write sets its bits 63:23, of which XContext
+	// shows 63:33 (Accu64's TLB register masks, from hardware).
 	case CP0_CONTEXT:
-		cop0[r] = (cop0[r] & 0x7FFFF0) | (v & ~0x7FFFFFull);
+	case CP0_XCONTEXT: {
+		uint64_t base = v & ~0x7FFFFFull;
+		cop0[CP0_CONTEXT] = (cop0[CP0_CONTEXT] & 0x7FFFF0) | base;
+		cop0[CP0_XCONTEXT] = (cop0[CP0_XCONTEXT] & 0x1FFFFFFF0ull) | (base & ~0x1FFFFFFFFull);
 		return;
-	case CP0_XCONTEXT:
-		cop0[r] = (cop0[r] & 0x1FFFFFFF0ull) | (v & ~0x1FFFFFFFFull);
-		return;
+	}
 	case CP0_CONFIG:
 		cop0[r] = (v & 0x0F00800F) | 0x70066460;
 		return;
@@ -891,6 +900,7 @@ static void cop0Write(struct N64* n, int r, uint64_t v) {
 		return;
 	case CP0_WIRED:
 		cop0[r] = v & 63;
+		cop0[CP0_RANDOM] = n->cycles + 2;
 		return;
 	case CP0_INDEX:
 		cop0[r] = v & 0x8000003F;

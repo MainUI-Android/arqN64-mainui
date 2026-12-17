@@ -436,6 +436,8 @@ void n64RunField(struct N64* n) {
 					memcpy(&n->rdram[dram], n->pifRam, 64);
 				}
 			}
+			// The address is left at the last 8-byte burst, where an unaddressed DMA starts.
+			n->si.dramAddr = (n->si.dramAddr + 56) & 0xFFFFFF;
 			n->si.status = (n->si.status & ~(1u | SI_TO_RDRAM)) | 0x1000;
 			n64Interrupt(n, MI_SI, true);
 		}

@@ -242,7 +242,15 @@ static uint32_t aiRemaining(struct N64* n) {
 	}
 	uint64_t total = n->ai.endsAt - n->ai.startedAt;
 	uint64_t left = n->ai.endsAt > n->cycles ? n->ai.endsAt - n->cycles : 0;
-	return total ? (uint32_t) ((uint64_t) n->ai.queueLen[0] * left / total) & ~7u : 0;
+	if (!total || !left) {
+		return 0;
+	}
+	// The DMA moves 8-byte beats and LEN counts the one in flight: nonzero until the buffer is done
+	// (Accu64's AI final-beat cases, from hardware).
+	uint32_t len = n->ai.queueLen[0];
+	uint32_t rem = (uint32_t) (((uint64_t) len * left + total - 1) / total);
+	rem = (rem + 7) & ~7u;
+	return rem < len ? rem : len;
 }
 
 void aiUpdate(struct N64* n) {
@@ -719,18 +727,18 @@ void busWrite32(struct N64* n, uint32_t addr, uint32_t v) {
 			rdpKick(n);
 			break;
 		case 0x0C:
-			if (v & 1) {
-				n->dp.status &= ~1u;
-			}
-			if (v & 2) {
-				n->dp.status |= 1;
+			// XBUS, FREEZE and FLUSH each by a clear/set pair: one bit clears or sets it, both or
+			// neither keep it (Accu64's DPC status pairs, from hardware).
+			for (int bit = 0; bit < 3; ++bit) {
+				uint32_t pair = (v >> bit * 2) & 3;
+				if (pair == 1) {
+					n->dp.status &= ~(1u << bit);
+				} else if (pair == 2) {
+					n->dp.status |= 1u << bit;
+				}
 			}
 			// While frozen the RDP takes no commands; it carries on with them when thawed.
-			if (v & 8) {
-				n->dp.status |= 2;
-			}
-			if (v & 4) {
-				n->dp.status &= ~2u;
+			if ((v & 0xC) == 4) {
 				rdpKick(n);
 			}
 			if (v & 0x40) {
@@ -864,13 +872,17 @@ void busWrite32(struct N64* n, uint32_t addr, uint32_t v) {
 	case 0x048:
 		switch (addr & 0x1F) {
 		case 0x00:
-			n->si.dramAddr = v & 0xFFFFFF;
-			break;
 		case 0x04:
-			siDma(n, false);
-			break;
 		case 0x10:
-			siDma(n, true);
+			// While a DMA runs the SI refuses a new address or start and sets its DMA error bit, which
+			// stays until reset (Accu64's SI cases). mle keeps the emulators' acceptance.
+			if ((n->si.status & 1) && !n->compat) {
+				n->si.status |= 8;
+			} else if ((addr & 0x1F) == 0x00) {
+				n->si.dramAddr = v & 0xFFFFFF;
+			} else {
+				siDma(n, (addr & 0x1F) == 0x10);
+			}
 			break;
 		case 0x18:
 			n->si.status &= ~0x1000u;

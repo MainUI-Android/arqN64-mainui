@@ -148,7 +148,9 @@ static bool hostExceptions(struct N64* n, int exc, bool conversion) {
 	if (exc & FE_INVALID) {
 		enabled |= cause(n, F_INVALID);
 	}
+	// A trap leaves the flags as they were, the causes not enabled with it too (Accu64, hardware).
 	if (enabled) {
+		n->cpu.fcr31 = (n->cpu.fcr31 & ~0x7Cu) | (f & 0x7Cu);
 		raise(n);
 	}
 	return enabled;
@@ -339,7 +341,8 @@ static void toInteger(struct N64* n, int fd, double v, int k, int mode, bool wor
 	if (hostExceptions(n, exc, word)) {
 		return;
 	}
-	n->cpu.fpr[fd] = word ? (uint64_t) (uint32_t) (int32_t) r : (uint64_t) (int64_t) r;
+	// W and L both sign-extend into the whole register (Accu64, hardware).
+	n->cpu.fpr[fd] = word ? (uint64_t) (int64_t) (int32_t) r : (uint64_t) (int64_t) r;
 }
 
 static void single(struct N64* n, uint32_t op, int func) {
