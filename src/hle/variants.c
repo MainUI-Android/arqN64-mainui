@@ -93,8 +93,10 @@ int hleHashedFamily(uint32_t hash, int family) {
 	case 0x3CCF37FF:
 		return family == FAMILY_NONE ? FAMILY_F5B : family;
 	case 0x5277D6E7:
+	case 0x0B004B10:
 	case 0x26EDE132:
-		// The DMA microcodes run as Fast3D.
+		// The DMA microcodes run as Fast3D. 0x0B004B10 is 0x5277D6E7's FIFO build: the racing game
+		// carries it unused, and a 60 fps patch made from its decompilation runs it.
 		return family == FAMILY_NONE ? FAMILY_F3D : family;
 	default:
 		return family;
@@ -104,7 +106,7 @@ int hleHashedFamily(uint32_t hash, int family) {
 void hleTaskStart(struct N64* n, struct Hle* h, uint32_t hash, int family) {
 	h->early = family == FAMILY_F3D && (hash == 0xAC1B2CFE || hash == 0x106A093E);
 	h->bgAdvanced = false;
-	h->rare = family == FAMILY_NONE && (hash == 0x5277D6E7 || hash == 0x26EDE132);
+	h->rare = family == FAMILY_NONE && (hash == 0x5277D6E7 || hash == 0x0B004B10 || hash == 0x26EDE132);
 	h->rareMul = hash == 0x26EDE132;
 	h->rareBillboard = false;
 	h->rareVertex = 0;
