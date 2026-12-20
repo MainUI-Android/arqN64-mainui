@@ -13,6 +13,7 @@
 #include "gfx-vulkan.h"
 
 #include "libretro.h"
+#include "files.h"
 #include "options.h"
 #include "games.h"
 #include "paks.h"
@@ -489,18 +490,9 @@ static const char* settings(const char* name) {
 		// Auto's scale fits the display counting from 320x240.
 		return optionIs(environment, "arq_n64_gl_scaling", "internal") && !optionIs(environment, "arq_n64_resolution", "auto") ? "internal" : "fixed";
 	}
-	// Compiled GPU programs in system/arqN64/cache.
+	// Compiled GPU programs: in the arq app's cache folder, elsewhere system/arqN64/cache.
 	if (!strcmp(name, "N64_SHADER_CACHE")) {
-		static char cache[4096];
-		const char* system = NULL;
-		if (!environment(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &system) || !system) {
-			return NULL;
-		}
-		snprintf(cache, sizeof(cache), "%s/arqN64", system);
-		mkdir(cache, 0755);
-		snprintf(cache, sizeof(cache), "%s/arqN64/cache", system);
-		mkdir(cache, 0755);
-		return cache;
+		return arqCacheDirectory(environment, "arqN64");
 	}
 	if (!strcmp(name, "N64_SLICE")) {
 		return highLevel() ? "8192" : "1024";
@@ -612,7 +604,7 @@ unsigned retro_api_version(void) {
 }
 
 void retro_get_system_info(struct retro_system_info* info) {
-	*info = (struct retro_system_info) { "arqN64", "1.9.2", "n64|z64|v64|ndd", false, false };
+	*info = (struct retro_system_info) { "arqN64", "1.9.3", "n64|z64|v64|ndd", false, false };
 }
 
 void retro_get_system_av_info(struct retro_system_av_info* info) {
