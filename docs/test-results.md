@@ -10,7 +10,7 @@ State at commit 9cdb2a8 (2026-10-17). Reference emulator: parallel-n64 with the 
 | pdrome n64-asm-timing, CPU timing (NTSC) | 1 (42 instructions) | every count within ~0.5% of hardware; the test needs exact equality, so it still prints FAIL |
 | Peter Lemon N64 (expected-result PNGs) | 408 (371 with a PNG) | see below |
 | Peter Lemon COP0Register, Exceptions/Trap | 2 | pass |
-| Peter Lemon PI DMA alignment (4 ROMs) | 4 | all data checks pass; one interrupt-status check fails |
+| Peter Lemon PI DMA alignment (4 ROMs, 2026-12-22) | 4 | as in his screenshots at lle, hle and fle, where the first ROM's checks all pass; mle copies between the exact addresses, for hacks made on emulators, and fails some |
 | Public-domain test and homebrew collection, rasky, meeq | 188 | all give a picture; 23 of them give none on the reference |
 
 ## snapper64 (RDP against hardware pictures)
@@ -87,13 +87,16 @@ The score is the mean difference of 64x48 thumbnails (0-255) between our picture
 
 60 ROMs moved much closer after the RDP changes in 9cdb2a8 (1 slightly worse, a video's frame timing). The decode demos (I4, I8, GRB12/15/24) went from black to matching.
 
+Textured triangles in copy mode (the three CopyTextureTriangle ROMs, 2026-12-22) are his pictures pixel for
+pixel on the CPU renderer, the GPU renderer and the GPU RDP, on GL (llvmpipe) and Vulkan (lavapipe), at lle
+and hle.
+
 ## Still failing
 
 - LoadTLUT from 8- and 32-bit images: needs the full TMEM loading pipeline.
 - Coverage and anti-aliasing (AlphaCoverage): not implemented.
 - Reserved RSP vector opcodes (VADDB, VSUT, ...): cxd4 fails them too.
 - YUV and LZ video demos: partly.
-- PI interrupt status after clear (last line of the PI DMA test).
 - COP0 Cause.CE starts at 3 on hardware; ours starts at 0.
 - Homebrew that only ran on emulators: a demo (unaligned word stores), a breakout game (FPU use with CU1 off).
 

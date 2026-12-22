@@ -396,9 +396,8 @@ struct N64 {
 	// in every mode). compat is true for mle only; emulatorLike for mle and hle.
 	int accuracy;
 	bool compat;
-	// mle and hle behave like the emulators hacks were made on where retail games can't tell: PI DMA
-	// copies between the exact addresses (odd ones too), and a blanked VI window shows the picture
-	// until the game sets a window of its own.
+	// mle and hle behave like the emulators hacks were made on where retail games can't tell: RDRAM
+	// starts zeroed, and a blanked VI window shows the picture until the game sets a window of its own.
 	bool emulatorLike;
 	// HLE accuracy puts speed first: the host's FPU arithmetic, and no cache tags or data.
 	bool fast;

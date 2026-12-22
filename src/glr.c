@@ -2287,8 +2287,8 @@ static void draw(struct N64* n, struct RDP* r, const uint64_t* w, int op) {
 	if (!(intoDepth && op == 0x36)) {
 		depthFromRdram(n, g, r, (r->zCompare || r->zUpdate) && r->cycleType != 3);
 	}
-	// A triangle in fill mode: the RDP's own pixels, in the fill colour.
-	if (op >= 0x08 && op <= 0x0F && r->cycleType == 3) {
+	// A triangle in fill or copy mode: the RDP's own pixels, in the fill colour or its texels.
+	if (op >= 0x08 && op <= 0x0F && r->cycleType >= 2) {
 		glrSync(n);
 		rdpDrawSoftware(n, r, w, op);
 		return;

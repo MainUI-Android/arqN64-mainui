@@ -1205,13 +1205,30 @@ void rdpRectBounds(struct RDP* r, uint64_t w0, int* cx0, int* cy0, int* x0, int*
 	rectBounds(r, w0, cx0, cy0, x0, y0, x1, y1);
 }
 
+// Copy mode's texel c at S and T onto its pixel: held back by the alpha compare, and into an 8-bit
+// image from an 8-bit tile the texel's byte itself (a palette index).
+static inline __attribute__((always_inline)) void copyPixel(struct N64* n, struct RDP* r, const struct Tile* tl, int x, int y, int s, int t, struct Color c) {
+	if ((r->otherModes & 1) && c.a == 0) {
+		return;
+	}
+	if (r->colorSize == 1 && tl->size == 1) {
+		int f;
+		int ss = wrapCoord(s, tl->shiftS, tl->sl, tl->sh, tl->cmS, tl->maskS, &f);
+		int tt = wrapCoord(t, tl->shiftT, tl->tl, tl->th, tl->cmT, tl->maskT, &f);
+		uint32_t a = (tl->tmem * 8 + tt * tl->line * 8 + ss) ^ (tt & 1 ? 4 : 0);
+		n->rdram[(r->colorAddr + y * r->colorWidth + x) & (RDRAM_SIZE - 1)] = tmemByte(r, a);
+		return;
+	}
+	writePixel(n, r, x, y, c);
+}
+
 // Copy mode's texture rectangle for one kind of texel, as textureRect draws it: each pixel's texel
 // (no filter), held back by the alpha compare, written (into an 8-bit image from an 8-bit tile, the
 // texel's byte itself). The pixel left as the last one's is.
 static inline __attribute__((always_inline)) void copyRect(struct N64* n, struct RDP* r, int tile, int s0, int t0, int dsdx, int dtdy, bool flip,
                                                            int cx0, int cy0, int x0, int y0, int x1, int y1, enum TexelKind kind) {
 	const struct Tile* tl = &r->tile[tile & 7];
-	bool const alphaTest = r->otherModes & 1, bytes = r->colorSize == 1 && tl->size == 1;
+	bool const alphaTest = r->otherModes & 1;
 	struct Color last = { 0 };
 	bool any = false;
 	// 16-bit texels point sampled into a 16-bit image: the texel's bits themselves, as sampleAs and
@@ -1262,18 +1279,7 @@ static inline __attribute__((always_inline)) void copyRect(struct N64* n, struct
 			int t = ((t0 << 5) + (flip ? dx * dtdy : dy * dtdy)) >> 5;
 			struct Color c = sampleAs(r, tl, s, t, false, kind);
 			last = c, any = true;
-			if (alphaTest && c.a == 0) {
-				continue;
-			}
-			if (bytes) {
-				int f;
-				int ss = wrapCoord(s, tl->shiftS, tl->sl, tl->sh, tl->cmS, tl->maskS, &f);
-				int tt = wrapCoord(t0Coord(t0, flip ? dx : dy, dtdy), tl->shiftT, tl->tl, tl->th, tl->cmT, tl->maskT, &f);
-				uint32_t a = (tl->tmem * 8 + tt * tl->line * 8 + ss) ^ (tt & 1 ? 4 : 0);
-				n->rdram[(r->colorAddr + y * r->colorWidth + x) & (RDRAM_SIZE - 1)] = tmemByte(r, a);
-				continue;
-			}
-			writePixel(n, r, x, y, c);
+			copyPixel(n, r, tl, x, y, s, t, c);
 		}
 	}
 	if (any) {
@@ -1589,6 +1595,30 @@ static void rowAttributes(const struct Edges* t, const struct Attributes* a, int
 	}
 }
 
+// A triangle's row in copy mode: texels straight into the image, as copyRect's, with no combiner or
+// blender, both ends in. The RDP writes 64 bits a clock and steps S, T and W once for each (n64brew),
+// so DsDx is four 16-bit pixels' worth: the pixels of a step take the texels from its S on.
+static void copySpan(struct N64* n, struct RDP* r, int tile, const int32_t* at, const int32_t* step, bool persp, int baseX, int x0, int x1, int y) {
+	int const shift = r->colorSize == 1 ? 3 : 2;
+	struct Color c = { 0 };
+	for (int x = x0; x <= x1; ++x) {
+		int const dx = x - baseX;
+		int32_t stw[3];
+		for (int i = 0; i < 3; ++i) {
+			stw[i] = (int32_t) ((uint32_t) at[i] + (uint32_t) (step[i] & ~0x1F) * (uint32_t) (dx >> shift));
+		}
+		int s, t;
+		texCoords(stw[0], stw[1], stw[2], persp, &s, &t);
+		s += (dx & ((1 << shift) - 1)) * 32;
+		sample(r, tile, s, t, false, &c);
+		copyPixel(n, r, &r->tile[tile & 7], x, y, s, t, c);
+	}
+	if (x1 >= x0) {
+		r->pix = (struct Pixel) { 0 };
+		r->pix.tex0 = r->pix.tex1 = c;
+	}
+}
+
 // lastOnly: only the last pixel drawn, combined (rdpLastCombined). triangle() picks a copy with
 // what the primitive has (shade, texture, depth) and its cycle type fixed, cycle -1 for the rest.
 static inline __attribute__((always_inline)) void triangleAs(struct N64* n, struct RDP* r, const uint64_t* w, int op, bool lastOnly, bool shade,
@@ -1618,6 +1648,10 @@ static inline __attribute__((always_inline)) void triangleAs(struct N64* n, stru
 		int32_t row[8];
 		int baseX;
 		rowAttributes(&e, &a, y, cycleType == 2, row, &baseX);
+		if (cycleType == 2) {
+			copySpan(n, r, tile, &row[4], &a.dx[4], persp, baseX, sp.x0, sp.x1, y);
+			continue;
+		}
 		// Pixels whose samples (eighths 0 to 6) are inside all four sub-scanlines are covered whole.
 		int32_t inLeft = 0, inRight = INT32_MAX;
 		for (int k = 0; k < 4; ++k) {
@@ -3880,8 +3914,8 @@ static void gpuCommand(struct N64* n, struct RDP* r, const uint64_t* w, int op) 
 	// copies to x = width).
 	bool wraps = right > r->colorWidth;
 	bool wrapOnce = wraps && (op == 0x24 || op == 0x25 || op == 0x36) && right <= 2 * r->colorWidth && y1 + 1 < GPU_TILES * 16;
-	// The CPU draws a triangle in fill mode.
-	bool alone = (wraps && !wrapOnce) || overlap || (shades && readsLastPixel(r)) || (op <= 0x0F && r->cycleType == 3);
+	// The CPU draws a triangle in fill or copy mode.
+	bool alone = (wraps && !wrapOnce) || overlap || (shades && readsLastPixel(r)) || (op <= 0x0F && r->cycleType >= 2);
 	if (alone || y1 >= GPU_TILES * 16) {
 		gpuSync(n, r);
 		// execute counts the primitive itself (its noise from the same number as on the CPU).
