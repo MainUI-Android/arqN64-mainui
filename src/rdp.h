@@ -4,6 +4,7 @@
  * Licensed under the GNU General Public License, version 2 or (at your option) any later version: see LICENSE. */
 #pragma once
 
+#include <stddef.h>
 #include "n64.h"
 
 // The RDP's state (rdp.c), shared with the GL renderer (glr.c).
@@ -98,7 +99,16 @@ struct RDP {
 	uint32_t tmemGen;
 	// Bumped by every command but a primitive (the GL renderer's state is the same while it is).
 	uint32_t stateGen;
+
+	// The rectangle still in the pipeline, and the clocks since its last (lateEnv). Last, and not in save
+	// states, which keep their size.
+	struct {
+		uint64_t rect;
+		int clock;
+		bool on;
+	} late;
 };
+#define RDP_SAVED offsetof(struct RDP, late)
 
 // The HLE's corners of a triangle for the GL renderer, beside the RDP triangle they stand for
 // (found by its edge words): depth, texture and shade (bits 0-2), tile (8-10), level (12-14) and
@@ -171,6 +181,12 @@ int rdpDzEncode(int dz);
 // (the command's start stepped back there), and its steps per row along that edge, across and down. All
 // zero for a triangle without depth.
 void rdpTriangleDepth(const uint64_t* w, int op, int32_t out[4]);
+// Whether the combiner or the blender takes the shade.
+bool rdpShadeUsed(const struct RDP* r);
+// A triangle's shade for draw.frag's pixelShade: the start at row 0 and the steps, the bits of them that
+// reach the colour packed into three words a channel (red, green, blue and alpha each time). Returns the four
+// steps' across top bits, which don't fit.
+uint32_t rdpTriangleShade(const uint64_t* w, int op, uint32_t out[12]);
 // The depth image's depth at a pixel, 0 to 1.
 float rdpDepthAt(struct N64*, struct RDP*, int x, int y);
 // The same in the depth image at zAddr, width pixels a row.

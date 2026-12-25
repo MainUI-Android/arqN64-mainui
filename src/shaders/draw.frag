@@ -74,7 +74,9 @@ layout(input_attachment_index = 0, set = 0, binding = 10) uniform subpassInput t
 layout(input_attachment_index = 1, set = 0, binding = 11) uniform highp usubpassInput words;
 #endif
 
+#ifndef WORDS
 layout(location = 0) in vec4 vShade;
+#endif
 layout(location = 1) in vec3 vTex;
 // The primitive's number and its depth slope
 layout(location = 2) flat in uvec2 vSeq;
@@ -84,6 +86,15 @@ layout(location = 4) flat in ivec4 vEdges1;
 // Its depth (rdpTriangleDepth): the value on the major edge at row 0, then its steps per row, across and
 // down
 layout(location = 5) flat in ivec4 vDepth;
+#ifdef WORDS
+// Its shade (rdpTriangleShade): the value at row 0, its steps down the major edge and across, the correction
+// to the edge, and the step down for the samples
+layout(location = 6) flat in uvec4 vShadeAt;
+layout(location = 7) flat in uvec4 vShadeRow;
+layout(location = 8) flat in uvec4 vShadeX;
+layout(location = 9) flat in uvec4 vShadeBack;
+layout(location = 10) flat in uvec4 vShadeDown;
+#endif
 
 layout(location = 0) out vec4 color;
 #ifdef WORDS
@@ -496,6 +507,18 @@ int pixelDepth(ivec2 at) {
 	z = (((z >> 5) - 0x20000) << 13 >> 13) + 0x20000;
 	return clamp(z, 0, 0x3FFFF);
 }
+// The pixel's shade the same way (rdp.c rowAttributes and triangleAs): the steps wrap, so a colour that runs
+// past its 9 bits comes round again, and of those 256 to 383 show as 255 and the rest above as 0.
+vec4 pixelShade(ivec2 at) {
+	ivec2 p = ivec2(gl_FragCoord.xy);
+	int dh = vEdges0.y;
+	bool offset = ((vEdges1.w & 0x10000) != 0) == (dh < 0);
+	int xh = int(uint(vEdges0.x) + uint(p.y << 2) * uint(dh) + (offset ? 3u * uint(dh) : 0u));
+	uvec4 row = (((vShadeAt + uint(p.y) * vShadeRow) & ~0x1FFu) + vShadeBack - uint((xh >> 7) & 0xFF) * (uvec4(ivec4(vShadeX) >> 8) & ~1u)) & ~0x3FFu;
+	uvec4 v = row + vShadeX * uint(p.x - (xh >> 15));
+	ivec4 s = ivec4(((((v >> 14) << 2) + uint(at.x) * (vShadeX >> 14) + uint(at.y) * vShadeDown) >> 4) & 0x1FFu);
+	return vec4(mix(min(s, ivec4(255)), ivec4(0), greaterThan(s, ivec4(383)))) / 255.0;
+}
 #endif
 
 // The RDP's bit-serial divider for an antialiased blend (rdp.c blendDivide). d holds the top bits of the
@@ -545,8 +568,8 @@ void main() {
 	int cycleType = int(modes & 3u), first = int((modes >> 8) & 255u), last = int((modes >> 16) & 255u);
 	bool ditherOn = (modes & 32u) != 0u && !SIMPLE, image16 = (modes & 128u) != 0u;
 	// The coverage model (FETCH only): how many samples are in (all of them for a rectangle) and whether
-	// the first one is. With antialiasing, a pixel with no samples in is dropped, since the GPU draws an
-	// antialiased triangle grown by a pixel's samples.
+	// the first one is. With antialiasing, a pixel with no samples in is dropped, and without it one whose
+	// first sample is out, since the GPU draws a triangle grown past the samples (glr.c coverOutline).
 	bool coverOn = false;
 #ifdef FETCH
 	coverOn = (cf & 1u) != 0u;
@@ -556,8 +579,11 @@ void main() {
 	bool firstIn = true;
 	ivec2 sampleAt = ivec2(0);
 	if (masked) samples = coverage(firstIn, sampleAt);
-	bool none = masked && aa && samples == 0;
+	bool none = masked && (aa ? samples == 0 : !firstIn);
 	combined = readsCombined() ? u.lastCombined : vec4(0.0);
+#ifdef WORDS
+	shade = masked && (modes & 16u) != 0u ? pixelShade(sampleAt) : vec4(0.0);
+#else
 	shade = (modes & 16u) != 0u ? vShade : vec4(0.0);
 	if (masked && (modes & 16u) != 0u) {
 		// Take the shade at the first sample that is in (rdp.c sampleOffset), offset from the GPU pixel's
@@ -565,6 +591,7 @@ void main() {
 		vec4 across = dFdx(vShade), down = dFdy(vShade);
 		shade = clamp(vShade + across * (float(sampleAt.x) * 0.25) + down * (float(sampleAt.y) * 0.25), 0.0, 1.0);
 	}
+#endif
 	lodFrac = 0.0;
 	tex0 = vec4(0.0), tex1 = vec4(0.0);
 	if ((modes & 8u) != 0u) {
@@ -743,8 +770,8 @@ void main() {
 			if (!pass) discard;
 		}
 #endif
-		// Antialiasing keeps a pixel with any coverage left. Without it the first sample decides, as the
-		// GPU's rasterizer already has.
+		// Antialiasing keeps a pixel with any coverage left. Without it the first sample decided
+		// (none).
 		if (aa && cvg == 0) discard;
 		vec3 pixel = floor(combined.rgb * 255.0 + 0.5);
 		// The first of two cycles always blends, without the divide, and its result becomes the last

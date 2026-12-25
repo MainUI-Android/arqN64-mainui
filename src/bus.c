@@ -582,6 +582,21 @@ uint32_t busRead32(struct N64* n, uint32_t addr) {
 			return n->dp.tmemBusy > 0xFFFFFF ? 0xFFFFFF : n->dp.tmemBusy;
 		}
 		return 0;
+	case 0x042:
+		switch (addr & 0xF) {
+		case 0x4:
+			return n->spans.on;
+		case 0x8:
+			return n->spans.address;
+		case 0xC:
+			// Of an entry's third word the low byte is there, of its fourth nothing.
+			if (n->spans.on) {
+				uint32_t const at = n->spans.address;
+				rdpWait(n);
+				return (at & 3) == 3 ? 0 : (at & 3) == 2 ? n->spans.word[at] & 0xFF : n->spans.word[at];
+			}
+		}
+		return 0;
 	case 0x043:
 		switch (addr & 0xF) {
 		case 0x0:
@@ -669,6 +684,9 @@ void busWrite32(struct N64* n, uint32_t addr, uint32_t v) {
 		}
 		n->dirtyPages[addr >> 12] = 0;
 		put32(&n->rdram[addr & ~3u], v);
+		uint8_t* const hidden = &n->hidden[(addr & ~3u) >> 1];
+		uint32_t const bits = (v & 0x10001) * 3;
+		hidden[0] = (uint8_t) (bits >> 16), hidden[1] = (uint8_t) bits;
 		return;
 	}
 	if (addr >= 0x04000000 && addr < 0x04040000) {
@@ -756,6 +774,22 @@ void busWrite32(struct N64* n, uint32_t addr, uint32_t v) {
 			break;
 		}
 		return;
+	case 0x042:
+		switch (addr & 0xF) {
+		case 0x4:
+			n->spans.on = v & 1;
+			n->spans.used |= n->spans.on;
+			break;
+		case 0x8:
+			n->spans.address = v & 0x7F;
+			break;
+		case 0xC:
+			if (n->spans.on) {
+				n->spans.word[n->spans.address] = v;
+			}
+			break;
+		}
+		return;
 	case 0x043:
 		switch (addr & 0xF) {
 		case 0x0:
@@ -765,6 +799,12 @@ void busWrite32(struct N64* n, uint32_t addr, uint32_t v) {
 			}
 			if (v & 0x100) {
 				n->miMode |= 0x80;
+			}
+			if (v & 0x200) {
+				n->miMode &= ~0x100u;
+			}
+			if (v & 0x400) {
+				n->miMode |= 0x100;
 			}
 			if (v & 0x800) {
 				n64Interrupt(n, MI_DP, false);
@@ -926,6 +966,15 @@ static bool cartSpace(uint32_t addr) {
 	return addr >= 0x10000000 && addr < 0x1FC00000;
 }
 
+// An uncached RDRAM read in MI's EBus test mode: the word's four 9th bits, the first byte's highest.
+uint32_t busReadEbus(struct N64* n, uint32_t addr) {
+	if (n->pageFlags[addr >> 12] & PAGE_RDP_WRITES) {
+		rdpWaitRead(n, addr & ~3u, 4);
+	}
+	const uint8_t* h = &n->hidden[(addr & ~3u) >> 1];
+	return (uint32_t) (h[0] & 3) << 2 | (h[1] & 3);
+}
+
 uint8_t busRead8(struct N64* n, uint32_t addr) {
 	if (cartSpace(addr)) {
 		uint16_t h = busRead32(n, (addr + 2) & ~3u) >> 16;
@@ -957,6 +1006,14 @@ static uint8_t* writable(struct N64* n, uint32_t addr, uint32_t len) {
 	return NULL;
 }
 
+// The 9th bits the CPU's writes leave (snapper64's uncached ones): a halfword's low bit in both of its
+// bits, a byte's low bit in its own, the upper byte's being the upper bit. Lines the data cache writes
+// back and compiled code's cached stores leave them as they were.
+static void hiddenByte(struct N64* n, uint32_t addr, uint8_t v) {
+	uint8_t* h = &n->hidden[(addr & (RDRAM_SIZE - 1)) >> 1];
+	*h = addr & 1 ? (uint8_t) ((*h & 2) | (v & 1)) : (uint8_t) ((*h & 1) | (v & 1) << 1);
+}
+
 // MI repeat mode (MI_MODE bit 7, set by a write with bit 8): the next uncached RDRAM write from the
 // CPU fills repeat length + 1 bytes from its address with its data over and over, the address wrapping
 // within a 2 KiB row, and turns the mode off (ares).
@@ -964,6 +1021,13 @@ static void repeatPut(struct N64* n, uint32_t addr, uint64_t value, int bytes) {
 	uint8_t* p = writable(n, addr, (uint32_t) bytes);
 	for (int i = 0; i < bytes; ++i) {
 		p[i] = (uint8_t) (value >> (56 - 8 * i));
+	}
+	if (bytes == 1) {
+		hiddenByte(n, addr, *p);
+	} else {
+		for (int i = 0; i < bytes; i += 2) {
+			n->hidden[(addr + (uint32_t) i) >> 1] = p[i + 1] & 1 ? 3 : 0;
+		}
 	}
 }
 
@@ -1019,6 +1083,7 @@ void busWrite8(struct N64* n, uint32_t addr, uint64_t v) {
 	uint8_t* p = writable(n, addr, 1);
 	if (p) {
 		*p = (uint8_t) v;
+		hiddenByte(n, addr, (uint8_t) v);
 	} else {
 		busWrite32(n, addr & ~3u, (uint32_t) (v << (24 - (addr & 3) * 8)));
 	}
@@ -1029,6 +1094,7 @@ void busWrite16(struct N64* n, uint32_t addr, uint64_t v) {
 	if (p) {
 		p[0] = (uint8_t) (v >> 8);
 		p[1] = (uint8_t) v;
+		n->hidden[(addr & (RDRAM_SIZE - 1)) >> 1] = v & 1 ? 3 : 0;
 	} else {
 		busWrite32(n, addr & ~3u, (uint32_t) (v << (16 - (addr & 2) * 8)));
 	}

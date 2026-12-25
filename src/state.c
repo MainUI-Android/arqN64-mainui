@@ -27,13 +27,14 @@ struct StateHeader {
 	uint32_t version, machine, rdp, hle, audio, has, ram;
 };
 
-// The parts of struct N64 left out, the running machine's kept: compiled code's tables, and the HLE
-// check's counts (N64HLECHECK).
+// The parts of struct N64 left out, the running machine's kept: compiled code's tables, the HLE check's
+// counts (N64HLECHECK) and the RDP's test mode.
 #define PART(first, last) { offsetof(struct N64, first), offsetof(struct N64, last) + sizeof(((struct N64*) 0)->last) }
 static const struct {
 	size_t from, to;
 } notSaved[] = { PART(checkCounts, checkLen), PART(blockPage, blockPage), PART(codeWords, codeWords),
-	             PART(jitTable, jitTable), PART(vpageFilled, vpageFilled), PART(rspTable, rspVariants) };
+	             PART(jitTable, jitTable), PART(vpageFilled, vpageFilled), PART(rspTable, rspVariants),
+	             PART(spans, spans) };
 #define PARTS (sizeof(notSaved) / sizeof(*notSaved))
 
 static size_t machineSize(void) {
@@ -46,11 +47,11 @@ static size_t machineSize(void) {
 
 size_t n64StateSize(const struct N64* n) {
 	uint32_t const ram = n ? n->ramSize : RDRAM_SIZE;
-	return sizeof(struct StateHeader) + machineSize() + ram + ram / 8 + sizeof(struct RDP) + hleStateSize() + audioHleStateSize();
+	return sizeof(struct StateHeader) + machineSize() + ram + ram / 8 + RDP_SAVED + hleStateSize() + audioHleStateSize();
 }
 
 static void header(struct StateHeader* h, uint32_t has, uint32_t ram) {
-	*h = (struct StateHeader) { { 'A', 'N', '6', '4' }, STATE_VERSION, sizeof(struct N64), sizeof(struct RDP), (uint32_t) hleStateSize(),
+	*h = (struct StateHeader) { { 'A', 'N', '6', '4' }, STATE_VERSION, offsetof(struct N64, spans), RDP_SAVED, (uint32_t) hleStateSize(),
 		                        (uint32_t) audioHleStateSize(), has, ram };
 }
 
@@ -261,7 +262,7 @@ bool n64StateSave(struct N64* n, void* data, size_t size, bool quick) {
 			memset(s->alpha, 0, sizeof(s->alpha));
 		}
 	}
-	put(&at, rdp, sizeof(struct RDP));
+	put(&at, rdp, RDP_SAVED);
 	free(rdp);
 	put(&at, n->hle, hleStateSize());
 	if (n->hle) {
@@ -293,7 +294,7 @@ bool n64StateLoad(struct N64* n, const void* data, size_t size, bool quick) {
 	if (!machineFits(machine, h.ram)) {
 		return false;
 	}
-	if ((h.has & HAS_HLE) && !hleStateFits(machine + machineSize() + h.ram + h.ram / 8 + sizeof(struct RDP))) {
+	if ((h.has & HAS_HLE) && !hleStateFits(machine + machineSize() + h.ram + h.ram / 8 + RDP_SAVED)) {
 		return false;
 	}
 	struct N64* was = malloc(sizeof(*was));
@@ -399,7 +400,7 @@ bool n64StateLoad(struct N64* n, const void* data, size_t size, bool quick) {
 	}
 	at += ram / 8;
 	rdpStateLoad(n, h.has & HAS_RDP ? (const struct RDP*) at : NULL, quick);
-	at += sizeof(struct RDP);
+	at += RDP_SAVED;
 	if ((h.has & HAS_HLE) && (n->hle || (n->hle = calloc(1, hleSize())))) {
 		memcpy(n->hle, at, hleStateSize());
 	}

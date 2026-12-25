@@ -552,6 +552,16 @@ static void triangle(struct N64* n, struct Hle* h, const struct ScreenVertex* a,
 	#undef GRADIENT
 }
 
+// A vertex's depth on screen as F3DEX keeps it for G_BRANCH_Z, in the viewport's range (0-1023): one behind
+// the eye is as near as can be.
+static float screenDepth(const struct Hle* h, const struct Vertex* v) {
+	if (!(v->w > 0)) {
+		return 0;
+	}
+	float const z = v->z / v->w * h->vscale[2] + h->vtrans[2];
+	return z < 0 ? 0 : z > 1023 ? 1023 : z;
+}
+
 static struct ScreenVertex project(struct Hle* h, const struct Vertex* v) {
 	struct ScreenVertex s;
 	float iw = 1 / v->w;
@@ -1360,7 +1370,7 @@ static void runList(struct N64* n, struct Hle* h, uint32_t pc) {
 				next = hleAddress(h, w1);
 				break;
 			case 0xB0:
-				if (f3dex && (uint32_t) (h->v[((w0 >> 1) & 0x7FF) % VERTICES].z) <= w1) {
+				if (f3dex && screenDepth(h, &h->v[((w0 >> 1) & 0x7FF) % VERTICES]) <= (float) (int32_t) w1 / 65536.0f) {
 					next = hleAddress(h, h->half1);
 				}
 				break;

@@ -1047,6 +1047,15 @@ static void putBE(uint8_t* b, int size, uint64_t v) {
 	}
 }
 
+// An uncached load in MI's EBus test mode.
+static __attribute__((noinline, cold)) uint64_t loadEbus(struct N64* n, uint32_t p, int size) {
+	uint32_t const word = busReadEbus(n, p);
+	if (size == 8) {
+		return (uint64_t) word << 32 | busReadEbus(n, p + 4);
+	}
+	return word >> (8 * (4 - size - (int) (p & 3 & (uint32_t) (4 - size)))) & (0xFFFFFFFFu >> (8 * (4 - size)));
+}
+
 static bool loadAt(struct N64* n, uint64_t vaddr, int size, uint64_t* out, uint32_t* paddr) {
 	struct CPU* c = &n->cpu;
 	uint32_t p = 0;
@@ -1064,6 +1073,10 @@ static bool loadAt(struct N64* n, uint64_t vaddr, int size, uint64_t* out, uint3
 		readTiming(n, p, size);
 		// The pipeline waited for the data: no load cycle for the next instruction (n64-systembench).
 		c->loadMark = 0;
+		if (__builtin_expect((n->miMode & 0x100) != 0, 0) && p < n->ramSize) {
+			*out = loadEbus(n, p, size);
+			return true;
+		}
 	} else if (!n->fast) {
 		uint32_t i = dcacheLine(n, vaddr, p, n->cycles, false);
 		if (!n->compat) {
@@ -1948,7 +1961,7 @@ static bool uncachedWord(struct N64* n, uint32_t op) {
 	struct CPU* c = &n->cpu;
 	uint64_t vaddr = c->gpr[RS] + IMM;
 	if ((op >> 26 != 0x23 && op >> 26 != 0x2B) || ((uint32_t) vaddr & 0xE0000003) != 0xA0000000 ||
-	    (uint64_t) (int64_t) (int32_t) vaddr != vaddr || (n->miMode & 0x80)) {
+	    (uint64_t) (int64_t) (int32_t) vaddr != vaddr || (n->miMode & 0x180)) {
 		return false;
 	}
 	uint32_t p = (uint32_t) vaddr & 0x1FFFFFFF;

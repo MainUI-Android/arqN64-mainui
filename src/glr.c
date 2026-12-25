@@ -16,6 +16,7 @@
 #include "draw.frag.h"
 #include "draw.vert.h"
 #include "mark_draw.vert.h"
+#include "words_draw.vert.h"
 #include "fetch_depth_draw.frag.h"
 #include "fetch_draw.frag.h"
 #include "fetch_words_draw.frag.h"
@@ -35,7 +36,7 @@
 
 // LEVELS: the tiles a primitive's texels can come from (the level of detail picks up to eight), each
 // at its own binding. PROGRAMS: how many combine-mode keys are kept (gfx keeps their pipelines).
-enum { LEVELS = 8, TARGETS = 8, TARGET_ROWS = 480, PROGRAMS = 1024, TEXTURES = 1024, TEXTURE_BUCKETS = 2048, BATCH_VERTICES = 1 << 16, VERTEX_FLOATS = 24 };
+enum { LEVELS = 8, TARGETS = 8, TARGET_ROWS = 480, PROGRAMS = 1024, TEXTURES = 1024, TEXTURE_BUCKETS = 2048, BATCH_VERTICES = 1 << 16, VERTEX_FLOATS = 24, VERTEX_WORDS = 32 };
 
 // Depth is cleared to the float just below 1, which is still farther than anything the RDP draws. Turnip
 // only fast-clears its LRZ for 0 and 1, and that fast clear can leave stale blocks that hide geometry.
@@ -292,6 +293,9 @@ struct Glr {
 	// The primitive's depth for draw.frag's WORDS (rdpTriangleDepth, or a rectangle's), and its slope.
 	int32_t depthAt[4];
 	int dz;
+	// Its shade for WORDS (rdpTriangleShade), and the floats a vertex takes: VERTEX_WORDS with it.
+	uint32_t shadeAt[12], shadeTop;
+	int vertexFloats;
 	// The HLE's corners for triangles it has sent and the RDP hasn't reached yet (a ring).
 	struct GlrCorners* queue;
 	uint32_t queueRead, queueWrite;
@@ -456,8 +460,9 @@ static GfxProgram* drawProgram(struct Glr* g, uint32_t modes, bool any) {
 
 // The vertex layout (vertex()'s floats): the position, depth and 1/w, then the shade, the texture
 // coordinates, the primitive's number and depth slope, its edges (coverEdges) and its depth for WORDS.
-static void vertexState(struct GfxState* s) {
-	s->stride = VERTEX_FLOATS * 4;
+// With WORDS the shade's place holds the first four of its words and the rest follow at the end.
+static void vertexState(const struct Glr* g, struct GfxState* s) {
+	s->stride = g->vertexFloats * 4;
 	s->attributes[0] = (struct GfxVertexAttribute) { GFX_FLOAT4, 0, 0 };
 	s->attributes[1] = (struct GfxVertexAttribute) { GFX_FLOAT4, 1, 16 };
 	s->attributes[2] = (struct GfxVertexAttribute) { GFX_FLOAT2, 2, 32 };
@@ -465,6 +470,12 @@ static void vertexState(struct GfxState* s) {
 	s->attributes[4] = (struct GfxVertexAttribute) { GFX_INT4, 4, 48 };
 	s->attributes[5] = (struct GfxVertexAttribute) { GFX_INT4, 5, 64 };
 	s->attributes[6] = (struct GfxVertexAttribute) { GFX_INT4, 6, 80 };
+	if (g->depthWords) {
+		s->attributes[1] = (struct GfxVertexAttribute) { GFX_INT4, 1, 16 };
+		s->attributes[2] = (struct GfxVertexAttribute) { GFX_INT4, 2, 32 };
+		s->attributes[3] = (struct GfxVertexAttribute) { GFX_INT4, 3, 96 };
+		s->attributes[7] = (struct GfxVertexAttribute) { GFX_INT4, 7, 112 };
+	}
 }
 
 // Whether a key's blender in the shader (with FETCH) reads the image's pixel, that is, uses memory as P
@@ -503,7 +514,7 @@ static void depthState(const struct Glr* g, uint32_t flags, struct GfxState* s) 
 // make its pipeline ahead of time.
 static void keyState(const struct Glr* g, const struct Program* pr, struct GfxState* s) {
 	memset(s, 0, sizeof *s);
-	vertexState(s);
+	vertexState(g, s);
 	s->depthTest = s->depthWrite = true, s->depthCompare = GFX_LESS_EQUAL;
 	if ((pr->key.modes & MODE_BLEND) && !g->fetch) {
 		int const b = (int) (pr->key.modes >> 22) & 3;
@@ -839,8 +850,19 @@ static struct Target* target(struct N64* n, struct Glr* g, uint32_t addr, uint32
 		}
 		t->loadedRows = 0;
 	}
+	// A CPU write above what the GPU drew forgets the rows from there down (forgetRows), the drawn ones too.
+	// Only the GPU has those, so the rows around them load and they stay. All of them now, or the range drawn
+	// would grow over rows that are out of date and take them back to RDRAM.
+	bool const drawn = t->dirtyTo > t->dirtyFrom && t->dirtyTo > t->loadedRows;
+	rows = drawn && rows < t->dirtyTo ? t->dirtyTo : rows;
 	if (rows > t->loadedRows) {
-		loadPixels(n, g, t, t->loadedRows, rows);
+		int const above = drawn ? t->dirtyFrom : rows, below = drawn ? t->dirtyTo : rows;
+		if (above > t->loadedRows) {
+			loadPixels(n, g, t, t->loadedRows, above);
+		}
+		if (rows > below) {
+			loadPixels(n, g, t, below, rows);
+		}
 		t->loadedRows = rows;
 	}
 	return t;
@@ -1169,7 +1191,7 @@ static void flushBatch(struct N64* n, struct Glr* g) {
 		g->stencilRef = 1;
 	}
 	// Stream the vertices and the uniforms for this batch alone.
-	size_t const bytes = (size_t) g->batchCount * VERTEX_FLOATS * 4;
+	size_t const bytes = (size_t) g->batchCount * (size_t) g->vertexFloats * 4;
 	GfxRef vertices, uniforms;
 	void* to = gfxStream(d, bytes, 16, &vertices);
 	struct DrawUniforms* u = to ? gfxStream(d, sizeof *u, 16, &uniforms) : NULL;
@@ -1198,7 +1220,7 @@ static void flushBatch(struct N64* n, struct Glr* g) {
 	// The RDP passes what is in front (for decals, what is no farther, within the depth slope), and
 	// anything over a cleared depth.
 	struct GfxState st = { 0 };
-	vertexState(&st);
+	vertexState(g, &st);
 	int const depth = s->depthLess ? 3 : s->depthTest ? 1 : s->depthWrite ? 2 : 0;
 	st.depthTest = depth != 0;
 	st.depthCompare = depth == 1 ? GFX_LESS_EQUAL : depth == 3 ? GFX_LESS : GFX_ALWAYS;
@@ -1276,7 +1298,7 @@ static void flushBatch(struct N64* n, struct Glr* g) {
 		// Draw the batch again, marking its pixels 1 in alpha where nothing drew them yet. They go back
 		// to RDRAM keeping the coverage there.
 		struct GfxState mark = { 0 };
-		vertexState(&mark);
+		vertexState(g, &mark);
 		mark.noTargets = g->depthWords ? 2 : 0;
 		mark.depthTest = depth != 0, mark.depthCompare = s->depthTest ? GFX_LESS_EQUAL : st.depthCompare;
 		mark.blend = true, mark.colorSrc = GFX_ZERO, mark.colorDst = GFX_ONE, mark.colorOp = GFX_ADD;
@@ -1303,7 +1325,7 @@ static bool drawState(struct N64* n, struct Glr* g, struct RDP* r, bool textured
 	// No command but primitives since the last: the same state.
 	int primitive = textured | shaded << 1 | (depth != 0) << 2 | tile << 3 | persp << 6 | r->maxLevel << 7 | (depth == 2) << 10 | mask << 11;
 	if (g->fastValid && g->stateSet && g->fastGen == r->stateGen && g->fastKey == primitive &&
-	    (y1 < g->fastRows ? y1 : g->fastRows) <= g->state.target->loadedRows) {
+	    (y1 < g->fastRows ? y1 : g->fastRows) <= g->state.target->loadedRows && g->state.target->dirtyTo <= g->state.target->loadedRows) {
 		return drawRows(n, g, r, g->fastRows, y0, y1);
 	}
 	struct DrawState s;
@@ -1495,7 +1517,7 @@ static bool drawRows(struct N64* n, struct Glr* g, struct RDP* r, int rows, int 
 }
 
 static void vertex(struct Glr* g, float x, float y, float z, float invW, const float* rgba, float s, float t) {
-	float* v = &g->batch[g->batchCount++ * VERTEX_FLOATS];
+	float* v = &g->batch[g->batchCount++ * g->vertexFloats];
 	v[0] = x, v[1] = y, v[2] = z, v[3] = invW;
 	v[4] = rgba[0], v[5] = rgba[1], v[6] = rgba[2], v[7] = rgba[3];
 	v[8] = s, v[9] = t;
@@ -1503,6 +1525,10 @@ static void vertex(struct Glr* g, float x, float y, float z, float invW, const f
 	memcpy(&v[11], &g->dz, 4);
 	memcpy(&v[12], g->edge, sizeof g->edge);
 	memcpy(&v[20], g->depthAt, sizeof g->depthAt);
+	if (g->depthWords) {
+		memcpy(&v[4], g->shadeAt, 16);
+		memcpy(&v[24], &g->shadeAt[4], 32);
+	}
 }
 
 static int32_t signedBits(uint32_t v, int bits) {
@@ -1522,8 +1548,8 @@ static int blendShift(const struct RDP* r, int dz) {
 // lines), each edge lies at A + (4 y + j) D, in 2^-15 of a GPU pixel, wrapping as the RDP's arithmetic
 // does. A and D are in edge 0 and 1 for the major edge, 2 and 3 for the minor edge and 4 and 5 for the
 // low edge. Edge 6 holds the first sub-line the triangle and the scissor share, with the one past the
-// last from bit 16. Edge 7 holds the low edge's first sub-line, which edge is left (bit 16) and the
-// blender's shift (from bit 17).
+// last from bit 16. Edge 7 holds the low edge's first sub-line, which edge is left (bit 16), the
+// blender's shift (from bit 17) and rdpTriangleShade's top bits (from bit 20).
 static void coverEdges(struct Glr* g, const struct RDP* r, const uint64_t* w, int dz, int k) {
 	int32_t const yl = signedBits((uint32_t) (w[0] >> 32) & 0x3FFF, 14), ym = signedBits((uint32_t) (w[0] >> 16) & 0x3FFF, 14);
 	int32_t const yh = signedBits((uint32_t) w[0] & 0x3FFF, 14);
@@ -1540,7 +1566,7 @@ static void coverEdges(struct Glr* g, const struct RDP* r, const uint64_t* w, in
 	int32_t const lo = yh > r->scissorY0 ? yh : r->scissorY0, hi = yl < r->scissorY1 ? yl : r->scissorY1;
 	int32_t const first = lo * k, past = hi > lo ? hi * k : first, middle = ym * k < 0 ? 0 : ym * k > 0xFFFF ? 0xFFFF : ym * k;
 	g->edge[6] = first | past << 16;
-	g->edge[7] = middle | (int32_t) ((w[0] >> 55) & 1) << 16 | blendShift(r, dz) << 17;
+	g->edge[7] = middle | (int32_t) ((w[0] >> 55) & 1) << 16 | blendShift(r, dz) << 17 | (int32_t) (g->shadeTop << 20);
 }
 
 // The RDP's outline of a triangle as its sub-lines see it (its edges come from the command's first
@@ -1548,8 +1574,10 @@ static void coverEdges(struct Glr* g, const struct RDP* r, const uint64_t* w, in
 // right of and below the pixel's top-left corner, up to three quarters of the pixel away (s). Once grown,
 // the outline holds the top-left corner of any pixel with a sample inside, and that corner is where
 // triangle() has the GPU test the pixel. Returns up to 12 points (each edge moved out, long spikes cut
-// off), or 0 for none.
-static int coverOutline(const uint64_t* w, float s, float eps, float out[12][2]) {
+// off), or 0 for none. Without antialiasing only the corner itself is sampled (s is 0), and eps leaves that to
+// draw.frag where the GPU's rasterizer would decide it otherwise. The spikes may reach over past the bounds: cutting
+// each corner there makes a triangle three or four, and draw.frag drops the pixels outside anyway.
+static int coverOutline(const uint64_t* w, float s, float eps, float over, float out[12][2]) {
 	#define FIX(v) ((float) (int32_t) (v) / 65536.0f)
 	float const y1 = (float) signedBits((uint32_t) w[0] & 0x3FFF, 14) / 4, y3 = (float) signedBits((uint32_t) (w[0] >> 32) & 0x3FFF, 14) / 4;
 	float const ym = (float) signedBits((uint32_t) (w[0] >> 16) & 0x3FFF, 14) / 4, y2 = ym < y1 ? y1 : ym > y3 ? y3 : ym;
@@ -1616,7 +1644,7 @@ static int coverOutline(const uint64_t* w, float s, float eps, float out[12][2])
 	}
 	for (int side = 0; side < 4; ++side) {
 		int const a = side & 1;
-		float const limit = side < 2 ? lo[a] - s - eps : hi[a] + eps;
+		float const limit = side < 2 ? lo[a] - s - eps - over : hi[a] + eps + over;
 		float kept[12][2];
 		int kc = 0;
 		for (int i = 0; i < count && kc < 11; ++i) {
@@ -1758,12 +1786,23 @@ static int sealOutline(const struct GlrCorners* q, float d, float out[6][10]) {
 static bool triangle(struct N64* n, struct Glr* g, struct RDP* r, const struct GlrCorners* q) {
 	int const scale = g->depthImage && g->stateSet ? g->state.target->scale : scaleFor(g, r->colorWidth);
 	float grown[12][2];
-	int const grownCount = g->cover && r->antialias && r->cycleType < 2 && !g->depthImage
-	                           ? coverOutline(q->edges, 0.75f / (float) scale, 1.0f / (16.0f * (float) scale), grown)
-	                           : 0;
+	float const reach = r->antialias ? 0.75f / (float) scale : 0, eps = 1.0f / (16.0f * (float) scale);
+	int grownCount = g->cover && r->cycleType < 2 && !g->depthImage ? coverOutline(q->edges, reach, eps, 1, grown) : 0;
 	float const ex1 = q->v[1][0] - q->v[0][0], ey1 = q->v[1][1] - q->v[0][1], ex2 = q->v[2][0] - q->v[0][0], ey2 = q->v[2][1] - q->v[0][1];
 	float const area = ex1 * ey2 - ex2 * ey1;
 	bool const grow = grownCount && fabsf(area) > 1e-6f;
+	// Not over where the depth or 1/w would run out there.
+	for (int i = 0; grow && i < grownCount; ++i) {
+		float const px = grown[i][0] - q->v[0][0], py = grown[i][1] - q->v[0][1];
+		float const b1 = (px * ey2 - ex2 * py) / area, b2 = (ex1 * py - px * ey1) / area;
+		float const z = q->v[0][2] + b1 * (q->v[1][2] - q->v[0][2]) + b2 * (q->v[2][2] - q->v[0][2]);
+		float const invW = q->v[0][3] + b1 * (q->v[1][3] - q->v[0][3]) + b2 * (q->v[2][3] - q->v[0][3]);
+		float const least = fminf(q->v[0][3], fminf(q->v[1][3], q->v[2][3]));
+		if (invW < least * 0.5f || (!g->depthWords && (z < 0 || z > 1))) {
+			grownCount = coverOutline(q->edges, reach, eps, 0, grown);
+			break;
+		}
+	}
 	// Opaque ones sealed: one that blends with the image would show twice where they overlap.
 	float outline[6][10];
 	const uint8_t* last = r->blendSel[r->cycleType == 1 ? 1 : 0];
@@ -1771,7 +1810,7 @@ static bool triangle(struct N64* n, struct Glr* g, struct RDP* r, const struct G
 	int const points = g->seal > 0 && !blends && !grow ? sealOutline(q, g->seal, outline) : 0;
 	uint32_t c = q->flags;
 	// Depth from the primitive's needs no depth per corner (a 1998 American football game's shadows).
-	bool z = (c & 1) || (r->zAddr && r->zPrim), tex = c & 2, shade = c & 4, persp = (c >> 16) & 1;
+	bool z = (c & 1) || (r->zAddr && r->zPrim), tex = c & 2, shade = (c & 4) || (g->depthWords && rdpShadeUsed(r)), persp = (c >> 16) & 1;
 	// Without texture coefficients the texel is the one at the RDP's S and T for zeros: W of zero
 	// saturates the perspective divide.
 	bool const fixedTexel = !tex && rdpTexelsUsed(r);
@@ -2266,6 +2305,9 @@ static void draw(struct N64* n, struct RDP* r, const uint64_t* w, int op) {
 	} else {
 		rdpTriangleDepth(w, op, g->depthAt);
 	}
+	if (g->depthWords && op >= 0x08 && op <= 0x0F && ((op & 4) || rdpShadeUsed(r))) {
+		g->shadeTop = rdpTriangleShade(w, op, g->shadeAt);
+	}
 	// A depth image no draw has used for a few fields drawn at another width (a high-resolution
 	// picture where the depth image was): a color image now, until depth is used there again.
 	if (r->colorAddr == r->zAddr && r->cycleType != 3) {
@@ -2338,7 +2380,7 @@ static void draw(struct N64* n, struct RDP* r, const uint64_t* w, int op) {
 		}
 		// Otherwise the parts are drawn in order, and they overlap where the outline isn't convex. When
 		// the largest part's outline couldn't grow, that part is drawn already.
-		bool const grows = count && g->cover && r->antialias && r->cycleType < 2;
+		bool const grows = count && g->cover && r->cycleType < 2;
 		if (!grows || !triangle(n, g, r, &raw[largest])) {
 			for (int i = 0; i < count; ++i) {
 				if (!grows || i != largest) {
@@ -2371,6 +2413,10 @@ static void draw(struct N64* n, struct RDP* r, const uint64_t* w, int op) {
 		bool uniform = r->colorSize == 3 || (r->colorSize == 2 && (r->fillColor >> 16) == (r->fillColor & 0xFFFF));
 		// The rows it reaches, the scissor's taken off.
 		int end = (y1 >> 2) + 1 < (r->scissorY1 + 3) >> 2 ? (y1 >> 2) + 1 : (r->scissorY1 + 3) >> 2;
+		if (r->cycleType == 3 && end <= y0 >> 2) {
+			// Wholly below the scissor: nothing to draw.
+			return;
+		}
 		if (r->cycleType == 3 && (end > TARGET_ROWS || !uniform)) {
 			if (end > TARGET_ROWS || !fillRows(n, g, r, w, op, y0 >> 2, end)) {
 				glrSync(n);
@@ -2897,7 +2943,7 @@ struct Glr* glrCreate(struct N64* n) {
 	}
 	g->host = n->glrHost;
 	g->device = g->host.make ? g->host.make(g->host.user, error, sizeof(error)) : NULL;
-	g->batch = malloc((size_t) BATCH_VERTICES * VERTEX_FLOATS * 4);
+	g->batch = malloc((size_t) BATCH_VERTICES * VERTEX_WORDS * 4);
 	g->image = malloc(1024 * TARGET_ROWS * 4);
 	g->queue = malloc(sizeof(*g->queue) * QUEUE);
 	if (!g->device || !g->batch || !g->image || !g->queue) {
@@ -2929,9 +2975,11 @@ struct Glr* glrCreate(struct N64* n) {
 	const char* coverage = settingOf(n, "N64_GL_COVERAGE");
 	g->cover = g->fetch && (coverage && *coverage ? *coverage != '0' : g->scale == 1 && !n->fle);
 	// At the native scale the coverage model tests depth the RDP's way, against the depth image's own words
-	// (N64_GL_DEPTH_WORDS=0 uses the GPU's depth instead).
+	// (N64_GL_DEPTH_WORDS=0 uses the GPU's depth instead). Turbo's triangles come without the depth and
+	// shade it steps (hle.c triangle's lean ones).
 	const char* words = settingOf(n, "N64_GL_DEPTH_WORDS");
-	g->depthWords = g->cover && g->scale == 1 && !(words && *words == '0');
+	g->depthWords = g->cover && g->scale == 1 && !n->fle && !(words && *words == '0');
+	g->vertexFloats = g->depthWords ? VERTEX_WORDS : VERTEX_FLOATS;
 	// The RDP's decals into 8-bit images (a 2000 3D platformer's shadows) and the GPU's depth: by default
 	// they're drawn without a depth test, which can spill a shadow past an edge. N64_GL_DEPTH_BACK (the
 	// core's Decal Depth option) 1 copies the GPU's depth back to RDRAM first (depthToRdram), which is
@@ -2972,6 +3020,7 @@ struct Glr* glrCreate(struct N64* n) {
 		if ((fetches && !g->fetch) || (i == 4 && !g->depthWords)) {
 			continue;
 		}
+		info.vertex = i == 4 ? (struct GfxCode) GFX_CODE(words_draw_vert) : (struct GfxCode) GFX_CODE(draw_vert);
 		info.fragment = draws[i];
 		info.bindings[BIND_TARGET] = fetches ? GFX_BIND_TARGET : GFX_BIND_NONE;
 		info.bindings[BIND_WORDS] = i == 4 ? GFX_BIND_TARGET : GFX_BIND_NONE;
@@ -2998,7 +3047,7 @@ struct Glr* glrCreate(struct N64* n) {
 	        g->depthWords ? " (depth words)" : "");
 	// Make the pipeline for the program for any key first, in the background.
 	struct GfxState any = { 0 };
-	vertexState(&any);
+	vertexState(g, &any);
 	any.depthTest = any.depthWrite = !g->depthWords, any.depthCompare = GFX_LESS_EQUAL;
 	any.specs[5] = g->variant | 1;
 	gfxPrepare(d, drawProgram(g, 0, true), &any, layoutOf(g));

@@ -603,17 +603,19 @@ int rgbScalar(int sel, int which) {
 	return 0;
 }
 
+// The colours are put together from their parts: read as .rgb in this switch, some came out as 0 on Arm's
+// Vulkan driver for Mali (g29p1), and a game's whole stage was black.
 ivec3 rgbIn(int sel, int which) {
 	if (which == 0 && sel == 7) {
 		return ivec3((pixelNoise(pX, pY, 0u) & 7) << 6 | 0x20);
 	}
 	switch (sel) {
-	case 0: return pCombined.rgb;
-	case 1: return pTex0.rgb;
-	case 2: return pTex1.rgb;
-	case 3: return gPrim.rgb;
-	case 4: return pShade.rgb;
-	case 5: return gEnv.rgb;
+	case 0: return ivec3(pCombined.r, pCombined.g, pCombined.b);
+	case 1: return ivec3(pTex0.r, pTex0.g, pTex0.b);
+	case 2: return ivec3(pTex1.r, pTex1.g, pTex1.b);
+	case 3: return ivec3(gPrim.r, gPrim.g, gPrim.b);
+	case 4: return ivec3(pShade.r, pShade.g, pShade.b);
+	case 5: return ivec3(gEnv.r, gEnv.g, gEnv.b);
 	}
 	return ivec3(rgbScalar(sel, which));
 }

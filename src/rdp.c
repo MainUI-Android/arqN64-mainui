@@ -906,7 +906,7 @@ static inline __attribute__((always_inline)) struct Color combinePixel(struct RD
 	return c;
 }
 
-static inline __attribute__((always_inline)) void shadePixel(struct N64* n, struct RDP* r, int x, int y, struct Pixel* p, int cycleType) {
+static inline __attribute__((always_inline)) void shadePixel(struct N64* n, struct RDP* r, int x, int y, struct Pixel* p, int cycleType, struct Color* only) {
 	p->x = x, p->y = y;
 	int z = r->zPrim ? r->primZ : p->z;
 	z = z < 0 ? 0 : z > 0x3FFFF ? 0x3FFFF : z;
@@ -988,7 +988,7 @@ static inline __attribute__((always_inline)) void shadePixel(struct N64* n, stru
 		default:
 			pass = farther && nearer && !max;
 		}
-			if (!pass) {
+			if (!pass && !only) {
 			return;
 		}
 	} else {
@@ -996,10 +996,10 @@ static inline __attribute__((always_inline)) void shadePixel(struct N64* n, stru
 		r->blShiftB = dzEnc < 11 ? 4 : 15 - dzEnc;
 		blend = r->forceBlend || (!overflow && r->antialias);
 	}
-	if (r->alphaCompare && reference < ((r->otherModes >> 1) & 1 ? (int) (pixelNoise(r, x, y, 6) & 255) : r->blend.a)) {
+	if (!only && r->alphaCompare && reference < ((r->otherModes >> 1) & 1 ? (int) (pixelNoise(r, x, y, 6) & 255) : r->blend.a)) {
 		return;
 	}
-	if (r->antialias ? !cvg : !p->cvbit) {
+	if (!only && (r->antialias ? !cvg : !p->cvbit)) {
 		return;
 	}
 	// The blend formula applies when blending, unless the pixel is opaque and the mode rejects
@@ -1034,6 +1034,10 @@ static inline __attribute__((always_inline)) void shadePixel(struct N64* n, stru
 	}
 	int kept = r->cvgDest == 0 ? (blend ? cvg + memCvg : cvg - 1) : r->cvgDest == 1 ? (cvg + memCvg) & 7 : r->cvgDest == 2 ? 7 : memCvg;
 	out.a = (kept & 8 ? 7 : kept & 7) << 5;
+	if (only) {
+		*only = out;
+		return;
+	}
 	writePixel(n, r, x, y, out);
 	if (r->zAddr && r->zUpdate) {
 		zWrite(n, r, x, y, (uint16_t) (zCompress(z) | dzEnc >> 2), dzEnc & 3);
@@ -1104,9 +1108,9 @@ struct FillStream {
 	uint8_t hist[32];
 	unsigned len;
 	// lag: entries the words are behind, a multiple of 8, or fillLost: not even the first mask is left.
-	int lag, extra, idle, over, blocks;
-	// odd: an odd number of pixels.
-	bool prev, full, merged, odd;
+	int lag, extra, words;
+	// late: few idle entries follow the end mask in its block. cut: the scissor cut the right side.
+	bool prev, merged, late, cut;
 };
 
 enum { fillLost = 32 };
@@ -1146,53 +1150,63 @@ static void fillTriangleRow(struct N64* n, struct RDP* r, struct FillStream* f, 
 	if (!cut && (x0 & 1) && !(x1 & 1)) {
 		--last;
 	}
+	// The mask blocks past the ones written, the idle entries after the end mask, and whether it came late.
+	int const extra = (lead + last + 8) / 8 - blocks, idle = -(lead + last + 1) & 7;
+	bool const late = idle < 4 || (idle == 4 && ((((cut ? right : x1) - x0 + 1) & 1) || words <= 7));
 	// The lag, from what the row before left. blank: the first block's masks were used up already.
 	// further: the first block's buffer is the fourth back.
 	bool blank = false, further = false;
 	if (f->merged) {
 		f->lag -= 8;
+		blank = blocks == 2;
 	} else if (f->prev && f->extra > 0) {
 		further = f->lag < fillLost && f->lag + 8 * f->extra > 24;
 		f->lag = f->lag + 8 * f->extra < 24 ? f->lag + 8 * f->extra : 24;
+		if (f->lag == 24 && f->cut && f->late) {
+			f->lag = 16;
+			blank = true;
+			further = false;
+		}
 	} else if (f->prev && f->extra < 0) {
 		f->lag = (f->lag < 24 ? f->lag : 24) + 8 * f->extra;
 		f->lag = f->lag > 0 ? f->lag : 0;
 	} else if (f->prev && f->lag == 24) {
-		if (f->idle < 4 || (f->idle == 4 && f->odd)) {
+		if (f->late) {
 			f->lag = 16;
 			blank = true;
 		} else {
 			further = true;
 		}
 	}
-	// Pixels past the block that holds x1. Seven on, the masks a late row takes are all whole, and from
-	// the next row the lag follows from this alone.
-	int const over = cut ? right - 2 * (start + lead + 1) : -1;
-	if (over >= (f->lag ? 23 : 39)) {
+	// Two mask words past the ones written land in that first block again.
+	blank = blank && 8 * extra - idle < 2;
+	// On a cut row the masks run ahead of the words and land in buffers not yet written out: two blocks
+	// ahead (a late one counts double) fill those of the rows before, three the row's own first too.
+	int const ahead = cut ? extra + late : 0;
+	if (ahead >= (f->lag ? 3 : 4)) {
 		f->lag = fillLost;
-	} else if (f->full && over >= 7) {
-		f->lag = f->over >= 16 ? 24 : 16;
 	} else if (f->lag == fillLost) {
 		f->lag = 24;
 	}
-	f->full = over >= 7 && f->lag >= 16;
-	f->over = over;
+	bool const full = ahead >= 2 && f->lag >= 16;
 	for (int i = 0; i < lead; ++i) {
 		fillPush(f, 0);
 	}
 	int const lag = f->lag;
-	bool const lost = lag == fillLost || (lastRow && over >= 0 && lag);
+	bool const lost = lag == fillLost || (lastRow && ahead && lag);
 	further = further && lag == 24;
 	// The first block's entries behind. With four buffers the fourth back is the row's own: a row of three
 	// blocks has filled it again by then, and one of two finds the block before its own.
 	int const firstLag = !further ? lag : blocks == 3 ? 0 : blocks == 2 ? 8 : 32;
-	// In a run of rows of one block, a short one's buffer gets the next block's masks as well.
-	f->merged = blocks == 1 && f->blocks == 1 && !further && (lag == 24 || (lag == 16 && words <= 5) || (lag == 8 && words == 1));
+	// After a short row, a short one of one block is written out late enough that its buffer gets the next
+	// block's masks as well, and a row of two blocks three behind gets the ones two blocks on.
+	f->merged = blocks == 1 && f->prev && f->words <= 7 && !further && (lag == 24 || (lag == 16 && words <= 5) || (lag == 8 && words == 1));
+	bool const both = f->merged || (blocks == 2 && lag == 24 && !cut);
 	if (ownsRow(r, y)) {
 		for (int i = 0; i < words; ++i) {
 			uint8_t m = blank && i < firstBlock ? 0 : fillAt(f, x0, x1, i - (i < firstBlock ? firstLag : lag), last);
-			if (f->merged) {
-				m |= fillAt(f, x0, x1, i - lag + 8, last);
+			if (both) {
+				m |= fillAt(f, x0, x1, i - lag + 8 * blocks, last);
 			}
 			// Nothing follows the last row: all its later blocks reach the buffers before they are written out.
 			if (lastRow) {
@@ -1200,7 +1214,7 @@ static void fillTriangleRow(struct N64* n, struct RDP* r, struct FillStream* f, 
 					m |= fillAt(f, x0, x1, later, last);
 				}
 			}
-			if (lost || (f->full && i < lag)) {
+			if (lost || (full && i < lag - lead)) {
 				m = 0xFF;
 			}
 			for (int j = 0; j < 8; ++j) {
@@ -1214,13 +1228,13 @@ static void fillTriangleRow(struct N64* n, struct RDP* r, struct FillStream* f, 
 	for (int i = last >= 32 ? last - 31 : 0; i <= last; ++i) {
 		fillPush(f, fillMask(x0, x1, i, last));
 	}
-	f->idle = -(lead + last + 1) & 7;
-	for (int i = 0; i < f->idle; ++i) {
+	for (int i = 0; i < idle; ++i) {
 		fillPush(f, 0);
 	}
-	f->extra = (lead + last + 8) / 8 - blocks;
-	f->blocks = blocks;
-	f->odd = ((cut ? right : x1) - x0 + 1) & 1;
+	f->extra = extra;
+	f->words = words;
+	f->late = late;
+	f->cut = cut;
 	f->prev = true;
 }
 
@@ -1485,7 +1499,7 @@ static void textureRect(struct N64* n, struct RDP* r, uint64_t w0, uint64_t w1, 
 				combinePixel(r, p, cycleType);
 				return;
 			}
-			shadePixel(n, r, x, y, p, cycleType);
+			shadePixel(n, r, x, y, p, cycleType, NULL);
 		}
 	}
 }
@@ -1679,6 +1693,11 @@ static struct Attributes attributes(const uint64_t* w, int op) {
 	for (int part = 0; part < 2; ++part) {
 		bool on = part == 0 ? op & 4 : op & 2;
 		if (!on) {
+			// With no shade coefficients the command's first word stands for each of their words.
+			for (int i = 0; part == 0 && i < 4; ++i) {
+				uint32_t const half = (w[0] >> (48 - i * 16)) & 0xFFFF;
+				a.v[i] = a.dx[i] = a.de[i] = a.dy[i] = (int32_t) (half << 16 | half);
+			}
 			continue;
 		}
 		for (int i = 0; i < (part == 0 ? 4 : 3); ++i) {
@@ -1701,6 +1720,24 @@ void rdpTriangleDepth(const uint64_t* w, int op, int32_t out[4]) {
 	struct Edges e = edges(w);
 	out[0] = (int32_t) ((uint32_t) a.v[7] - (uint32_t) (e.yh >> 2) * (uint32_t) a.de[7]);
 	out[1] = a.de[7], out[2] = a.dx[7], out[3] = a.dy[7];
+}
+
+// The shade's 9 bits come from bits 16 to 24 of its value, and a sample's offset and the edge's correction
+// shift the steps right by two, so 25 bits of the start and 27 of the steps down matter. The step across also
+// counts shifted right by eight, times the edge's fraction, so all of its bits but the low 5 do. DxDy's low 9
+// are never used.
+uint32_t rdpTriangleShade(const uint64_t* w, int op, uint32_t out[12]) {
+	struct Attributes a = attributes(w, op);
+	struct Edges e = edges(w);
+	uint32_t top = 0;
+	for (int i = 0; i < 4; ++i) {
+		uint32_t const start = (uint32_t) a.v[i] - (uint32_t) (e.yh >> 2) * (uint32_t) a.de[i], dx = (uint32_t) a.dx[i] >> 5;
+		out[i] = (start & 0x1FFFFFF) | dx << 25;
+		out[4 + i] = ((uint32_t) a.de[i] & 0x7FFFFFF) | dx >> 7 << 27;
+		out[8 + i] = ((uint32_t) a.dy[i] >> 9 & 0x3FFFF) | dx >> 12 << 18;
+		top |= dx >> 26 << i;
+	}
+	return top;
 }
 
 // The last pixel the right major edge reaches on scanline y, not cut by the scissor.
@@ -1764,10 +1801,46 @@ static void copySpan(struct N64* n, struct RDP* r, int tile, const int32_t* at, 
 	}
 }
 
+// The span buffer as the RDP's test mode shows it (DPS_BUFTEST), worked out from snapper64's hardware
+// buffers: a triangle's pixels go in two to an entry, uncovered ones of its rows too, into a ring of 16
+// entries that starts again with each triangle. Entries are made in twos, four pixels at a multiple of
+// four, each of the two from its own latch: what a row doesn't reach shows what the latch had before.
+static void spanEntry(struct SpanBuffer* b) {
+	const uint32_t* from = b->latch[b->at & 1];
+	uint32_t* e = &b->word[(b->at & 15) * 4];
+	e[0] = from[0], e[1] = from[1];
+	// The 9th bits: both of a pixel's upper halfword when its green is odd, as a 32-bit image's hidden bits.
+	e[2] = (from[0] >> 16 & 1 ? 0xC0 : 0) | (from[1] >> 16 & 1 ? 0x0C : 0);
+	++b->at;
+	b->open = false;
+}
+
+static void spanPixel(struct SpanBuffer* b, int x, struct Color c) {
+	int const pair = x >> 1;
+	if (b->open && b->pair != pair) {
+		spanEntry(b);
+	}
+	if (!b->open && ((b->at ^ pair) & 1)) {
+		spanEntry(b);
+	}
+	b->pair = pair, b->open = true;
+	b->latch[b->at & 1][x & 1] = (uint32_t) c.r << 24 | (uint32_t) c.g << 16 | (uint32_t) c.b << 8 | (uint32_t) c.a;
+}
+
+static void spanRowEnd(struct SpanBuffer* b) {
+	if (b->open) {
+		spanEntry(b);
+	}
+	if (b->at & 1) {
+		spanEntry(b);
+	}
+}
+
 // lastOnly: only the last pixel drawn, combined (rdpLastCombined). triangle() picks a copy with
 // what the primitive has (shade, texture, depth) and its cycle type fixed, cycle -1 for the rest.
+// spans: nothing drawn, every pixel of every row to the span buffer (spanTriangle).
 static inline __attribute__((always_inline)) void triangleAs(struct N64* n, struct RDP* r, const uint64_t* w, int op, bool lastOnly, bool shade,
-                                                               bool tex, bool zbuf, int cycle) {
+                                                               bool tex, bool zbuf, int cycle, struct SpanBuffer* spans) {
 	int const cycleType = cycle >= 0 ? cycle : r->cycleType;
 	int tile = (w[0] >> 48) & 7;
 	struct Edges e = edges(w);
@@ -1786,7 +1859,7 @@ static inline __attribute__((always_inline)) void triangleAs(struct N64* n, stru
 	for (int row = first; row < end; ++row) {
 		int y = lastOnly ? first + end - 1 - row : row;
 		struct Span sp;
-		if ((!lastOnly && !fillStream && !ownsRow(r, y)) || !span(r, &e, y, &sp)) {
+		if ((!lastOnly && !fillStream && !spans && !ownsRow(r, y)) || !span(r, &e, y, &sp)) {
 			continue;
 		}
 		// In fill mode a row takes the fill colour, as a fill rectangle's does (Lemon's FillTriangle).
@@ -1815,7 +1888,7 @@ static inline __attribute__((always_inline)) void triangleAs(struct N64* n, stru
 			int x = lastOnly ? sp.x0 + sp.x1 - column : column;
 			int mask = x * 8 >= inLeft && x * 8 + 6 < inRight ? 0xFF : coverageMask(&sp, x);
 			// A pixel is drawn when any sample is covered with antialiasing, else when the first is.
-			if (!mask || (!r->antialias && !(mask & 1))) {
+			if (!spans && (!mask || (!r->antialias && !(mask & 1)))) {
 				continue;
 			}
 			struct Pixel* p = &r->pix;
@@ -1823,8 +1896,10 @@ static inline __attribute__((always_inline)) void triangleAs(struct N64* n, stru
 			p->cvg = __builtin_popcount((unsigned) mask);
 			p->cvbit = mask & 1;
 			uint32_t dx = (uint32_t) (x - baseX);
-			int xoff, yoff;
-			sampleOffset(mask, &xoff, &yoff);
+			int xoff = 0, yoff = 0;
+			if (!spans || mask) {
+				sampleOffset(mask, &xoff, &yoff);
+			}
 			if (shade) {
 				int c[4];
 				for (int i = 0; i < 4; ++i) {
@@ -1865,7 +1940,16 @@ static inline __attribute__((always_inline)) void triangleAs(struct N64* n, stru
 				combinePixel(r, p, cycleType);
 				return;
 			}
-			shadePixel(n, r, x, y, p, cycleType);
+			if (spans) {
+				struct Color c;
+				shadePixel(n, r, x, y, p, cycleType, &c);
+				spanPixel(spans, x, c);
+				continue;
+			}
+			shadePixel(n, r, x, y, p, cycleType, NULL);
+		}
+		if (spans) {
+			spanRowEnd(spans);
 		}
 	}
 }
@@ -1888,20 +1972,51 @@ bool rdpTexelsUsed(const struct RDP* r) {
 	return used;
 }
 
-// A triangle without texture coefficients still runs the texture unit, at S, T and W of zero.
+bool rdpShadeUsed(const struct RDP* r) {
+	uint64_t const c = r->combine;
+	int const rgb[6] = { (c >> 52) & 15, (c >> 37) & 15, (c >> 28) & 15, (c >> 24) & 15, (c >> 15) & 7, (c >> 6) & 7 };
+	int const rgbC[2] = { (c >> 47) & 31, (c >> 32) & 31 };
+	int const alpha[8] = { (c >> 44) & 7, (c >> 21) & 7, (c >> 12) & 7, (c >> 3) & 7, (c >> 41) & 7, (c >> 18) & 7, (c >> 9) & 7, c & 7 };
+	bool used = r->blendSel[0][1] == 2 || r->blendSel[1][1] == 2;
+	for (int i = 0; i < 6; ++i) {
+		used |= rgb[i] == 4;
+	}
+	for (int i = 0; i < 2; ++i) {
+		used |= rgbC[i] == 4 || rgbC[i] == 11;
+	}
+	for (int i = 0; i < 8; ++i) {
+		used |= alpha[i] == 4;
+	}
+	return used;
+}
+
+// A triangle without texture coefficients still runs the texture unit, at S, T and W of zero, and one
+// without shade coefficients still has a shade, from its first word (attributes; snapper64's 64 pictures).
 static void triangle(struct N64* n, struct RDP* r, const uint64_t* w, int op, bool lastOnly) {
-	int const kind = (op & 7) | (!(op & 2) && rdpTexelsUsed(r) ? 2 : 0);
-	bool const shade = op & 4, tex = kind & 2, zbuf = op & 1;
+	int const kind = (op & 7) | (!(op & 2) && rdpTexelsUsed(r) ? 2 : 0) | (!(op & 4) && rdpShadeUsed(r) ? 4 : 0);
+	bool const shade = kind & 4, tex = kind & 2, zbuf = op & 1;
 	if (lastOnly || r->cycleType > 1) {
-		triangleAs(n, r, w, op, lastOnly, shade, tex, zbuf, -1);
+		triangleAs(n, r, w, op, lastOnly, shade, tex, zbuf, -1, NULL);
 		return;
 	}
-#define TRIANGLE_AS(k) case k: triangleAs(n, r, w, op, false, (k) & 4, (k) & 2, (k) & 1, (k) >> 3); return;
+#define TRIANGLE_AS(k) case k: triangleAs(n, r, w, op, false, (k) & 4, (k) & 2, (k) & 1, (k) >> 3, NULL); return;
 	switch (kind | r->cycleType << 3) {
 		TRIANGLE_AS(0) TRIANGLE_AS(1) TRIANGLE_AS(2) TRIANGLE_AS(3) TRIANGLE_AS(4) TRIANGLE_AS(5) TRIANGLE_AS(6) TRIANGLE_AS(7)
 		TRIANGLE_AS(8) TRIANGLE_AS(9) TRIANGLE_AS(10) TRIANGLE_AS(11) TRIANGLE_AS(12) TRIANGLE_AS(13) TRIANGLE_AS(14) TRIANGLE_AS(15)
 	}
 #undef TRIANGLE_AS
+}
+
+// Once a program has used the test mode, each 1- or 2-cycle triangle also goes to the span buffer, on
+// the main thread whatever draws it (whose TMEM is behind with renderer threads: only a textured one's
+// colours differ). Rectangles, fill and copy mode aren't modelled.
+static __attribute__((noinline, cold)) void spanTriangle(struct N64* n, struct RDP* r, const uint64_t* w, int op) {
+	if (r->cycleType >= 2) {
+		return;
+	}
+	rdpWait(n);
+	n->spans.at = 0, n->spans.open = false;
+	triangleAs(n, r, w, op, false, (op & 4) || rdpShadeUsed(r), op & 2, op & 1, -1, &n->spans);
 }
 
 // ---- Texture loads
@@ -2330,6 +2445,48 @@ static void timingFrame(struct RDP* r) {
 }
 
 // Every command but the full sync, drawing the rows r owns.
+// The environment colour changed with no pipe sync after a rectangle: the pixels still on their way to the
+// combiner take the new one. From snapper64's hardware pictures (all 7,332 rectangles): a row takes its
+// pixels' clocks (one each, two in 2-cycle mode) and 1 more (3), at least 9, and the change arrives 25
+// clocks before the end of the last row, a clock later for each one before it; the second cycle of
+// 2-cycle mode sees it a clock earlier, so a pixel can have the old colour in its first cycle only.
+static __attribute__((noinline, cold)) void lateEnv(struct N64* n, struct RDP* r, struct Color old) {
+	int x0, y0, x1, y1, cx0, cy0;
+	rectBounds(r, r->late.rect, &cx0, &cy0, &x0, &y0, &x1, &y1);
+	int const step = r->cycleType == 1 ? 2 : 1, across = (x1 - x0 + 1) * step + (step == 2 ? 3 : 1);
+	int const row = across > 9 ? across : 9, from = (y1 - y0 + 1) * row - 25 + r->late.clock++;
+	if (x1 < x0 || y1 < y0 || r->late.clock > 25) {
+		r->late.on = false;
+		return;
+	}
+	struct Stage const first = r->stage[0];
+	struct Stage before = first;
+	const int** inputs[8] = { &before.a.v, &before.b.v, &before.m.v, &before.d.v, &before.alpha[0], &before.alpha[1], &before.alpha[2], &before.alpha[3] };
+	const int *const now = &r->env.r, *const was = &old.r;
+	for (int i = 0; i < 8; ++i) {
+		if (*inputs[i] >= now && *inputs[i] <= now + 3) {
+			*inputs[i] = was + (*inputs[i] - now);
+		}
+	}
+	for (int y = from > row ? y0 + (from - 1) / row : y0; y <= y1; ++y) {
+		if (!ownsRow(r, y)) {
+			continue;
+		}
+		for (int x = x0; x <= x1; ++x) {
+			int const at = (y - y0) * row + (x - x0) * step - from;
+			if (at < 1 - step) {
+				continue;
+			}
+			r->stage[0] = at < 0 ? before : first;
+			struct Pixel* p = &r->pix;
+			*p = (struct Pixel) { .cvg = 8, .cvbit = true };
+			p->z = r->primZ;
+			shadePixel(n, r, x, y, p, r->cycleType, NULL);
+		}
+	}
+	r->stage[0] = first;
+}
+
 static void execute(struct N64* n, struct RDP* r, const uint64_t* w, int op) {
 	uint64_t c = w[0];
 	if (op == 0x30 || op == 0x32 || op == 0x33 || op == 0x34 || op == 0x35) {
@@ -2339,6 +2496,9 @@ static void execute(struct N64* n, struct RDP* r, const uint64_t* w, int op) {
 		++r->seq;
 	} else {
 		++r->stateGen;
+	}
+	if (op != 0x3B) {
+		r->late.on = false;
 	}
 	switch (op) {
 	case 0x08:
@@ -2424,9 +2584,13 @@ static void execute(struct N64* n, struct RDP* r, const uint64_t* w, int op) {
 					struct Pixel* p = &r->pix;
 					*p = (struct Pixel) { .cvg = 8, .cvbit = true };
 					p->z = r->primZ;
-					shadePixel(n, r, x, y, p, r->cycleType);
+					shadePixel(n, r, x, y, p, r->cycleType, NULL);
 				}
 			}
+			// Drawn again in part if the environment colour changes before a sync, when that gives what
+			// drawing once would (the GPU renderers don't).
+			r->late.on = !r->imageRead && !r->zCompare && !r->zUpdate && !r->alphaCompare && !r->gpu && !n->glr && !readsLastPixel(r);
+			r->late.rect = c, r->late.clock = 0;
 		}
 		break;
 	}
@@ -2444,9 +2608,14 @@ static void execute(struct N64* n, struct RDP* r, const uint64_t* w, int op) {
 		r->primLod = (c >> 32) & 0xFF;
 		r->minLevel = (c >> 40) & 0x1F;
 		break;
-	case 0x3B:
+	case 0x3B: {
+		struct Color const old = r->env;
 		r->env = unpack((uint32_t) c);
+		if (r->late.on) {
+			lateEnv(n, r, old);
+		}
 		break;
+	}
 	case 0x3C:
 		r->combine = c;
 		setupCombiner(r);
@@ -3237,7 +3406,7 @@ static int gpuFeatures(struct RDP* r, int op, int tile) {
 	bool tex;
 	if (op >= 0x08 && op <= 0x0F) {
 		tex = (op & 2) || rdpTexelsUsed(r);
-		f |= F_TRI | (op & 4 ? F_SHADE : 0) | (op & 1 ? F_ZTRI : 0) | (tex && ((m >> 51) & 1) ? F_PERSP : 0);
+		f |= F_TRI | ((op & 4) || rdpShadeUsed(r) ? F_SHADE : 0) | (op & 1 ? F_ZTRI : 0) | (tex && ((m >> 51) & 1) ? F_PERSP : 0);
 	} else if (op == 0x24 || op == 0x25) {
 		f |= F_TEXRECT | (r->cycleType == 2 ? F_COPY : 0);
 		tex = true;
@@ -3502,6 +3671,12 @@ static bool gpuTriangle(struct Gpu* g, struct RDP* r, const uint64_t* w, int op,
 			t[29 + i] = (int32_t) ((uint32_t) ((w[idx + 5] >> sh) & 0xFFFF) << 16 | (uint32_t) ((w[idx + 7] >> sh) & 0xFFFF));
 		}
 		idx += 8;
+	} else if (rdpShadeUsed(r)) {
+		// Shade the command doesn't bring is made of its first word (attributes).
+		struct Attributes const a = attributes(w, op);
+		for (int i = 0; i < 4; ++i) {
+			t[13 + i] = a.v[i], p[11 + i] = a.dx[i], t[17 + i] = a.de[i], t[29 + i] = a.dy[i];
+		}
 	}
 	if (tex) {
 		for (int i = 0; i < 3; ++i) {
@@ -3529,7 +3704,7 @@ static bool gpuTriangle(struct Gpu* g, struct RDP* r, const uint64_t* w, int op,
 	if (!tex && rdpTexelsUsed(r)) {
 		memset(&p[15], 0, 6 * sizeof(p[0]));
 	}
-	p[10] = (op & 7) | (rdpTexelsUsed(r) ? 2 : 0);
+	p[10] = (op & 7) | (rdpTexelsUsed(r) ? 2 : 0) | (rdpShadeUsed(r) ? 4 : 0);
 	g->rowCount += GPU_TRI_SIZE;
 	return true;
 }
@@ -4331,6 +4506,9 @@ static void command(struct N64* n, struct RDP* r, const uint64_t* w, int op, int
 			glrLoadFrom(n, addr, len);
 		}
 	}
+	if (n->spans.used && op >= 0x08 && op <= 0x0F) {
+		spanTriangle(n, r, w, op);
+	}
 	// The GL renderer draws; the RDP keeps the state (texture loads included) and the time.
 	if (n->glr && ((op >= 0x08 && op <= 0x0F) || op == 0x24 || op == 0x25 || op == 0x36)) {
 		if (!(n->skip.on && skipCommand(n, w, op))) {
@@ -4505,7 +4683,8 @@ void rdpStateLoad(struct N64* n, const struct RDP* saved, bool keepGl) {
 	if (saved && (n->rdp = malloc(sizeof(*n->rdp)))) {
 		// A state loaded before the RDP drew anything still needs the blender's divider.
 		buildBlendDivide();
-		memcpy(n->rdp, saved, sizeof(*n->rdp));
+		memcpy(n->rdp, saved, RDP_SAVED);
+		n->rdp->late.on = false;
 		n->rdp->tmemSource = NULL;
 		n->rdp->renderers = NULL;
 		n->rdp->gpu = NULL;

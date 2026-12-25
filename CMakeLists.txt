@@ -64,6 +64,7 @@ arqulators_spirv(n64 src/shaders/rdp.comp src/shaders/vi.comp src/shaders/gather
 # it draws (FETCH), one that does both, and one that reads the image and the depth words (WORDS).
 arqulators_spirv(n64 src/shaders/draw.frag DEFINES DEPTH PREFIX depth_)
 arqulators_spirv(n64 src/shaders/draw.vert DEFINES MARK PREFIX mark_)
+arqulators_spirv(n64 src/shaders/draw.vert DEFINES WORDS PREFIX words_)
 arqulators_spirv(n64 src/shaders/draw.frag DEFINES FETCH PREFIX fetch_)
 arqulators_spirv(n64 src/shaders/draw.frag DEFINES FETCH DEPTH PREFIX fetch_depth_)
 arqulators_spirv(n64 src/shaders/draw.frag DEFINES FETCH WORDS PREFIX fetch_words_)
@@ -76,6 +77,10 @@ set(ARQ_N64_LINKER_LANGUAGE CXX)
 add_executable(n64run tools/n64run.c)
 target_link_libraries(n64run n64)
 set_target_properties(n64run PROPERTIES LINKER_LANGUAGE ${ARQ_N64_LINKER_LANGUAGE})
+# A check of the GPU renderer's RDRAM bookkeeping, only built when asked for.
+add_executable(glrfills EXCLUDE_FROM_ALL tools/glrfills.c)
+target_link_libraries(glrfills n64)
+set_target_properties(glrfills PROPERTIES LINKER_LANGUAGE ${ARQ_N64_LINKER_LANGUAGE})
 
 # The libretro core.
 # The Controller Pak manager's font (Inter, OFL) as a C array. The core and the app both compile

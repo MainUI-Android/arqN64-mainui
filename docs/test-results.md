@@ -17,44 +17,35 @@ State at commit 9cdb2a8 (2026-10-17). Reference emulator: parallel-n64 with the 
 
 HailToDodongo's snapper64 v1.0.0 (MIT) compares what the RDP drew, colour and coverage bits, with
 pictures taken on a real N64: 6632 tests in 13 groups. `tools/snapper64.py` runs it; these are its
-results on 2026-12-01 (from 82a4c56, with the GPU renderer's coverage model), in the Linux dev image
-(Mesa llvmpipe for GL, lavapipe for Vulkan), the GPU renderer at its native scale.
+results on 2026-12-25, the CPU renderer at hle and the GPU renderers on an Intel GPU (Mesa), the GPU
+renderer on OpenGL ES at its native scale and the GPU RDP ("GPU (Exact, HD)") on Vulkan.
 
-| Group | Tests | CPU renderer | GPU renderer | GPU renderer, no framebuffer fetch |
+| Group | Tests | CPU renderer | GPU renderer | GPU RDP |
 |---|---|---|---|---|
-| RAM 9th Bit - CPU->CPU | 4 | 0 | 0 | 0 |
-| RAM 9th Bit - RDP->CPU | 32 | 0 | 0 | 0 |
+| RAM 9th Bit - CPU->CPU | 4 | 4 | 4 | 4 |
+| RAM 9th Bit - RDP->CPU | 32 | 32 | 32 | 1 |
 | RDP Color-Combiner 1C | 11 | 11 | 11 | 11 |
-| RDP Fill Mode Tri (Random) | 7 | 0 | 0 | 0 |
-| RDP Fill Mode Tri (Sweep) | 2048 | 0 | 0 | 0 |
-| RDP Rect No-Sync-Env 1C | 20 | 0 | 0 | 0 |
-| RDP Rect No-Sync-Env 2C | 40 | 0 | 0 | 0 |
+| RDP Fill Mode Tri (Random) | 7 | 7 | 7 | 7 |
+| RDP Fill Mode Tri (Sweep) | 2048 | 2048 | 2048 | 2048 |
+| RDP Rect No-Sync-Env 1C | 20 | 20 | 0 | 0 |
+| RDP Rect No-Sync-Env 2C | 40 | 40 | 0 | 0 |
 | RDP Rect No-Sync-Fill | 20 | 0 | 0 | 0 |
-| RDP Rect-Tri - Slopes | 250 | 250 | 2 | 1 |
-| RDP Test-Mode - Span R/W | 32 | 0 | 0 | 0 |
-| RDP Test-Mode - Span Tri | 216 | 0 | 0 | 0 |
-| RDP Tri Shape+CVG - Rotation | 3888 | 3888 | 3888 | 0 |
-| RDP Undefined Shade 1C | 64 | 0 | 0 | 0 |
-| Total | 6632 | 4149 | 3901 | 12 |
+| RDP Rect-Tri - Slopes | 250 | 250 | 3 | 250 |
+| RDP Test-Mode - Span R/W | 32 | 32 | 32 | 32 |
+| RDP Test-Mode - Span Tri | 216 | 216 | 216 | 216 |
+| RDP Tri Shape+CVG - Rotation | 3888 | 3888 | 3888 | 3888 |
+| RDP Undefined Shade 1C | 64 | 64 | 64 | 64 |
+| Total | 6632 | 6612 | 6305 | 6521 |
 
-The CPU renderer is the same at lle, hle and fle. The GPU renderer is the same on GL and Vulkan at lle
-and hle; at fle it passes 2 (Tri Shape) with framebuffer fetch and none without, as its CPU reads see
-the GPU's pixels a field late by design.
+Failing everywhere: No-Sync-Fill, a fill colour set without a pipe sync reaching the end of the
+rectangle before it at a point we have no rule for.
 
-Failing on both renderers: the RDRAM's hidden bits as the CPU reads them in the MI's EBus test mode
-(not emulated); fill-mode triangles (the hardware draws them in 64-bit pieces with gaps and repeats);
-an Env colour set without a pipe sync reaching the end of the rectangle before it (the RDP's
-pipeline); the RDP's test mode (span buffer reads and writes); and the shade input of an unshaded
-triangle (noise from its slopes on hardware, black here).
+Failing on the GPU renderer: an Env colour set without a sync (it draws whole rectangles in one colour),
+and the slopes that wrap (Rect-Tri). It steps shade and depth and cuts edges as the RDP does only with
+framebuffer fetch at its native scale (glr.c, draw.frag). Without fetch, or enlarged, it draws the way a
+GPU does, every pixel fully covered, and nearly all of the picture tests fail.
 
-Failing on the GPU renderer only: shade a step off in places (the RDP steps it in fixed point: Span
-Tri's pictures); edges whose slopes wrap (Rect-Tri's second picture); and, in 15 of Rect-Tri's first
-pictures and one RDP->CPU picture, a pixel or so where the GPU's rasterizer and the RDP's first sample
-disagree on a triangle without antialiasing. With framebuffer fetch the GPU renderer has the RDP's
-coverage model at its native scale (glr.c, draw.frag): each triangle's eight samples a pixel from its
-edges, antialiased pixels drawn where any is in and blended as the RDP blends them, and the coverage
-kept in the image as cvg_dest says. Without it every pixel is written fully covered, and an
-antialiased triangle's pixels are taken by their first sample.
+Failing on the GPU RDP: the late Env colour, and the hidden bits of what it drew as the CPU reads them.
 
 ## pdrome CPU timing ROM
 
