@@ -1715,26 +1715,21 @@ static struct Attributes attributes(const uint64_t* w, int op) {
 	return a;
 }
 
-void rdpTriangleDepth(const uint64_t* w, int op, int32_t out[4]) {
-	struct Attributes a = attributes(w, op);
-	struct Edges e = edges(w);
-	out[0] = (int32_t) ((uint32_t) a.v[7] - (uint32_t) (e.yh >> 2) * (uint32_t) a.de[7]);
-	out[1] = a.de[7], out[2] = a.dx[7], out[3] = a.dy[7];
-}
-
 // The shade's 9 bits come from bits 16 to 24 of its value, and a sample's offset and the edge's correction
 // shift the steps right by two, so 25 bits of the start and 27 of the steps down matter. The step across also
 // counts shifted right by eight, times the edge's fraction, so all of its bits but the low 5 do. DxDy's low 9
 // are never used.
-uint32_t rdpTriangleShade(const uint64_t* w, int op, uint32_t out[12]) {
+uint32_t rdpTriangleSteps(const uint64_t* w, int op, int32_t depth[4], uint32_t* shade) {
 	struct Attributes a = attributes(w, op);
 	struct Edges e = edges(w);
+	depth[0] = (int32_t) ((uint32_t) a.v[7] - (uint32_t) (e.yh >> 2) * (uint32_t) a.de[7]);
+	depth[1] = a.de[7], depth[2] = a.dx[7], depth[3] = a.dy[7];
 	uint32_t top = 0;
-	for (int i = 0; i < 4; ++i) {
+	for (int i = 0; shade && i < 4; ++i) {
 		uint32_t const start = (uint32_t) a.v[i] - (uint32_t) (e.yh >> 2) * (uint32_t) a.de[i], dx = (uint32_t) a.dx[i] >> 5;
-		out[i] = (start & 0x1FFFFFF) | dx << 25;
-		out[4 + i] = ((uint32_t) a.de[i] & 0x7FFFFFF) | dx >> 7 << 27;
-		out[8 + i] = ((uint32_t) a.dy[i] >> 9 & 0x3FFFF) | dx >> 12 << 18;
+		shade[i] = (start & 0x1FFFFFF) | dx << 25;
+		shade[4 + i] = ((uint32_t) a.de[i] & 0x7FFFFFF) | dx >> 7 << 27;
+		shade[8 + i] = ((uint32_t) a.dy[i] >> 9 & 0x3FFFF) | dx >> 12 << 18;
 		top |= dx >> 26 << i;
 	}
 	return top;

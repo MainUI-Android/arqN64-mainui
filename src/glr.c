@@ -16,10 +16,11 @@
 #include "draw.frag.h"
 #include "draw.vert.h"
 #include "mark_draw.vert.h"
-#include "words_draw.vert.h"
+#include "shade_draw.vert.h"
 #include "fetch_depth_draw.frag.h"
 #include "fetch_draw.frag.h"
 #include "fetch_words_draw.frag.h"
+#include "fetch_words_shade_draw.frag.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -290,11 +291,13 @@ struct Glr {
 	// the depth slope of the last triangle, which the RDP's rectangles keep.
 	int32_t edge[8];
 	int lastDz;
-	// The primitive's depth for draw.frag's WORDS (rdpTriangleDepth, or a rectangle's), and its slope.
+	// The primitive's depth for draw.frag's WORDS (rdpTriangleSteps, or a rectangle's), and its slope.
 	int32_t depthAt[4];
 	int dz;
-	// Its shade for WORDS (rdpTriangleShade), and the floats a vertex takes: VERTEX_WORDS with it.
+	// Its shade for SHADE (rdpTriangleSteps), and the floats a vertex takes: VERTEX_WORDS with it.
 	uint32_t shadeAt[12], shadeTop;
+	// Whether the shade goes to draw.frag that way, with depthWords (N64_GL_SHADE_WORDS).
+	bool shadeWords;
 	int vertexFloats;
 	// The HLE's corners for triangles it has sent and the RDP hasn't reached yet (a ring).
 	struct GlrCorners* queue;
@@ -460,7 +463,7 @@ static GfxProgram* drawProgram(struct Glr* g, uint32_t modes, bool any) {
 
 // The vertex layout (vertex()'s floats): the position, depth and 1/w, then the shade, the texture
 // coordinates, the primitive's number and depth slope, its edges (coverEdges) and its depth for WORDS.
-// With WORDS the shade's place holds the first four of its words and the rest follow at the end.
+// With SHADE the shade's place holds the first four of its words and the rest follow at the end.
 static void vertexState(const struct Glr* g, struct GfxState* s) {
 	s->stride = g->vertexFloats * 4;
 	s->attributes[0] = (struct GfxVertexAttribute) { GFX_FLOAT4, 0, 0 };
@@ -470,7 +473,7 @@ static void vertexState(const struct Glr* g, struct GfxState* s) {
 	s->attributes[4] = (struct GfxVertexAttribute) { GFX_INT4, 4, 48 };
 	s->attributes[5] = (struct GfxVertexAttribute) { GFX_INT4, 5, 64 };
 	s->attributes[6] = (struct GfxVertexAttribute) { GFX_INT4, 6, 80 };
-	if (g->depthWords) {
+	if (g->shadeWords) {
 		s->attributes[1] = (struct GfxVertexAttribute) { GFX_INT4, 1, 16 };
 		s->attributes[2] = (struct GfxVertexAttribute) { GFX_INT4, 2, 32 };
 		s->attributes[3] = (struct GfxVertexAttribute) { GFX_INT4, 3, 96 };
@@ -1525,7 +1528,7 @@ static void vertex(struct Glr* g, float x, float y, float z, float invW, const f
 	memcpy(&v[11], &g->dz, 4);
 	memcpy(&v[12], g->edge, sizeof g->edge);
 	memcpy(&v[20], g->depthAt, sizeof g->depthAt);
-	if (g->depthWords) {
+	if (g->shadeWords) {
 		memcpy(&v[4], g->shadeAt, 16);
 		memcpy(&v[24], &g->shadeAt[4], 32);
 	}
@@ -1549,7 +1552,7 @@ static int blendShift(const struct RDP* r, int dz) {
 // does. A and D are in edge 0 and 1 for the major edge, 2 and 3 for the minor edge and 4 and 5 for the
 // low edge. Edge 6 holds the first sub-line the triangle and the scissor share, with the one past the
 // last from bit 16. Edge 7 holds the low edge's first sub-line, which edge is left (bit 16), the
-// blender's shift (from bit 17) and rdpTriangleShade's top bits (from bit 20).
+// blender's shift (from bit 17) and rdpTriangleSteps' top bits (from bit 20).
 static void coverEdges(struct Glr* g, const struct RDP* r, const uint64_t* w, int dz, int k) {
 	int32_t const yl = signedBits((uint32_t) (w[0] >> 32) & 0x3FFF, 14), ym = signedBits((uint32_t) (w[0] >> 16) & 0x3FFF, 14);
 	int32_t const yh = signedBits((uint32_t) w[0] & 0x3FFF, 14);
@@ -1590,28 +1593,41 @@ static int coverOutline(const uint64_t* w, float s, float eps, float over, float
 	float const top = floorf(y1);
 	float const p[6][2] = { { xh + (y1 - top) * ish, y1 }, { xm + (y1 - top) * ism, y1 }, { xm + (y2 - top) * ism, y2 },
 		                    { xl + (y2 - ym) * isl, y2 },  { xl + (y3 - ym) * isl, y3 }, { xh + (y3 - top) * ish, y3 } };
-	// Their convex hull, counterclockwise (x right, y up, positive area), by Andrew's monotone chain.
-	int order[6] = { 0, 1, 2, 3, 4, 5 };
-	for (int i = 1; i < 6; ++i) {
-		for (int j = i; j > 0 && (p[order[j]][0] < p[order[j - 1]][0] || (p[order[j]][0] == p[order[j - 1]][0] && p[order[j]][1] < p[order[j - 1]][1])); --j) {
-			int const t = order[j];
-			order[j] = order[j - 1], order[j - 1] = t;
-		}
-	}
+	// Their convex hull, counterclockwise (x right, y up, positive area). A triangle's edges meet in three
+	// points, give or take their rounding, which eps covers.
 	float hull[12][2];
 	int count = 0;
-	for (int pass = 0; pass < 2; ++pass) {
-		int const start = count;
-		for (int k = 0; k < 6; ++k) {
-			const float* q = p[order[pass ? 5 - k : k]];
-			while (count >= start + 2 &&
-			       (hull[count - 1][0] - hull[count - 2][0]) * (q[1] - hull[count - 2][1]) - (hull[count - 1][1] - hull[count - 2][1]) * (q[0] - hull[count - 2][0]) <= 0) {
-				--count;
-			}
-			hull[count][0] = q[0], hull[count][1] = q[1];
-			++count;
+	float const near = eps * 0.125f;
+	if (fabsf(p[0][0] - p[1][0]) < near && fabsf(p[2][0] - p[3][0]) < near && fabsf(p[4][0] - p[5][0]) < near) {
+		float const area = (p[2][0] - p[0][0]) * (p[4][1] - p[0][1]) - (p[4][0] - p[0][0]) * (p[2][1] - p[0][1]);
+		// Not a sliver, whose sharp corners the rounding moves far.
+		if (fabsf(area) > y3 - y1 + fabsf(p[4][0] - p[0][0]) + fabsf(p[2][0] - p[0][0])) {
+			memcpy(hull[0], p[0], sizeof hull[0]), memcpy(hull[1], p[area > 0 ? 2 : 4], sizeof hull[0]), memcpy(hull[2], p[area > 0 ? 4 : 2], sizeof hull[0]);
+			count = 3;
 		}
-		--count;
+	}
+	if (!count) {
+		// Andrew's monotone chain.
+		int order[6] = { 0, 1, 2, 3, 4, 5 };
+		for (int i = 1; i < 6; ++i) {
+			for (int j = i; j > 0 && (p[order[j]][0] < p[order[j - 1]][0] || (p[order[j]][0] == p[order[j - 1]][0] && p[order[j]][1] < p[order[j - 1]][1])); --j) {
+				int const t = order[j];
+				order[j] = order[j - 1], order[j - 1] = t;
+			}
+		}
+		for (int pass = 0; pass < 2; ++pass) {
+			int const start = count;
+			for (int k = 0; k < 6; ++k) {
+				const float* q = p[order[pass ? 5 - k : k]];
+				while (count >= start + 2 &&
+				       (hull[count - 1][0] - hull[count - 2][0]) * (q[1] - hull[count - 2][1]) - (hull[count - 1][1] - hull[count - 2][1]) * (q[0] - hull[count - 2][0]) <= 0) {
+					--count;
+				}
+				hull[count][0] = q[0], hull[count][1] = q[1];
+				++count;
+			}
+			--count;
+		}
 	}
 	if (count < 3) {
 		return 0;
@@ -1622,7 +1638,7 @@ static int coverOutline(const uint64_t* w, float s, float eps, float over, float
 		const float* a = hull[i], * b = hull[(i + 1) % count];
 		float const ex = b[0] - a[0], ey = b[1] - a[1], len = sqrtf(ex * ex + ey * ey);
 		n[i][0] = len > 0 ? ey / len : 0, n[i][1] = len > 0 ? -ex / len : 0;
-		c[i] = n[i][0] * a[0] + n[i][1] * a[1] + s * (fmaxf(-n[i][0], 0) + fmaxf(-n[i][1], 0)) + eps;
+		c[i] = n[i][0] * a[0] + n[i][1] * a[1] + s * ((n[i][0] < 0 ? -n[i][0] : 0) + (n[i][1] < 0 ? -n[i][1] : 0)) + eps;
 	}
 	float grown[12][2];
 	for (int i = 0; i < count; ++i) {
@@ -1636,15 +1652,20 @@ static int coverOutline(const uint64_t* w, float s, float eps, float over, float
 		}
 	}
 	// Cut off spikes past the grown bounds, one side of the box at a time.
-	float lo[2] = { 1e9f, 1e9f }, hi[2] = { -1e9f, -1e9f };
+	float lo[2] = { 1e9f, 1e9f }, hi[2] = { -1e9f, -1e9f }, from[2] = { 1e9f, 1e9f }, to[2] = { -1e9f, -1e9f };
 	for (int i = 0; i < count; ++i) {
 		for (int a = 0; a < 2; ++a) {
-			lo[a] = fminf(lo[a], hull[i][a]), hi[a] = fmaxf(hi[a], hull[i][a]);
+			lo[a] = hull[i][a] < lo[a] ? hull[i][a] : lo[a], hi[a] = hull[i][a] > hi[a] ? hull[i][a] : hi[a];
+			from[a] = grown[i][a] < from[a] ? grown[i][a] : from[a], to[a] = grown[i][a] > to[a] ? grown[i][a] : to[a];
 		}
 	}
 	for (int side = 0; side < 4; ++side) {
 		int const a = side & 1;
 		float const limit = side < 2 ? lo[a] - s - eps - over : hi[a] + eps + over;
+		if (side < 2 ? from[a] >= limit : to[a] <= limit) {
+			// Most triangles have none on this side.
+			continue;
+		}
 		float kept[12][2];
 		int kc = 0;
 		for (int i = 0; i < count && kc < 11; ++i) {
@@ -1661,7 +1682,7 @@ static int coverOutline(const uint64_t* w, float s, float eps, float over, float
 		memcpy(grown, kept, sizeof kept);
 		count = kc;
 	}
-	memcpy(out, grown, sizeof grown);
+	memcpy(out, grown, (size_t) count * sizeof *out);
 	return count >= 3 ? count : 0;
 }
 
@@ -1779,6 +1800,13 @@ static int sealOutline(const struct GlrCorners* q, float d, float out[6][10]) {
 	return count;
 }
 
+// Whether triangle() draws a triangle over its grown outline (coverOutline). Antialiased ones need it for the
+// samples. Without antialiasing only triangles that read a shade they don't bring are grown, for the edges the RDP
+// gives them: growing them all took up to 6% of a game's speed and changed next to nothing in its pictures.
+static bool growsTriangle(const struct Glr* g, const struct RDP* r, bool shaded) {
+	return g->cover && r->cycleType < 2 && (r->antialias || (g->shadeWords && !shaded && rdpShadeUsed(r)));
+}
+
 // Draws the HLE's triangle from its corners. With the coverage model, an antialiased triangle is drawn
 // over its RDP outline grown by a pixel's samples (coverOutline; draw.frag keeps the pixels with a sample
 // inside), taking its values from the corners' planes. It returns true in that case, meaning the parts of
@@ -1787,7 +1815,7 @@ static bool triangle(struct N64* n, struct Glr* g, struct RDP* r, const struct G
 	int const scale = g->depthImage && g->stateSet ? g->state.target->scale : scaleFor(g, r->colorWidth);
 	float grown[12][2];
 	float const reach = r->antialias ? 0.75f / (float) scale : 0, eps = 1.0f / (16.0f * (float) scale);
-	int grownCount = g->cover && r->cycleType < 2 && !g->depthImage ? coverOutline(q->edges, reach, eps, 1, grown) : 0;
+	int grownCount = !g->depthImage && growsTriangle(g, r, q->flags & 4) ? coverOutline(q->edges, reach, eps, 1, grown) : 0;
 	float const ex1 = q->v[1][0] - q->v[0][0], ey1 = q->v[1][1] - q->v[0][1], ex2 = q->v[2][0] - q->v[0][0], ey2 = q->v[2][1] - q->v[0][1];
 	float const area = ex1 * ey2 - ex2 * ey1;
 	bool const grow = grownCount && fabsf(area) > 1e-6f;
@@ -1810,7 +1838,7 @@ static bool triangle(struct N64* n, struct Glr* g, struct RDP* r, const struct G
 	int const points = g->seal > 0 && !blends && !grow ? sealOutline(q, g->seal, outline) : 0;
 	uint32_t c = q->flags;
 	// Depth from the primitive's needs no depth per corner (a 1998 American football game's shadows).
-	bool z = (c & 1) || (r->zAddr && r->zPrim), tex = c & 2, shade = (c & 4) || (g->depthWords && rdpShadeUsed(r)), persp = (c >> 16) & 1;
+	bool z = (c & 1) || (r->zAddr && r->zPrim), tex = c & 2, shade = (c & 4) || (g->shadeWords && rdpShadeUsed(r)), persp = (c >> 16) & 1;
 	// Without texture coefficients the texel is the one at the RDP's S and T for zeros: W of zero
 	// saturates the perspective divide.
 	bool const fixedTexel = !tex && rdpTexelsUsed(r);
@@ -2299,14 +2327,14 @@ static void draw(struct N64* n, struct RDP* r, const uint64_t* w, int op) {
 	// The depth draw.frag works out with the depth words: a triangle's own, or the primitive's depth with
 	// no steps for rectangles and when the primitive's depth is chosen.
 	g->dz = r->zPrim ? r->primDz : g->lastDz;
-	memset(g->depthAt, 0, sizeof g->depthAt);
-	if (r->zPrim || op < 0x08 || op > 0x0F) {
-		g->depthAt[0] = (int32_t) ((uint32_t) r->primZ << 13);
-	} else {
-		rdpTriangleDepth(w, op, g->depthAt);
+	bool const isTriangle = op >= 0x08 && op <= 0x0F, shaded = isTriangle && g->shadeWords && ((op & 4) || rdpShadeUsed(r));
+	if (isTriangle && (shaded || !r->zPrim)) {
+		uint32_t const top = rdpTriangleSteps(w, op, g->depthAt, shaded ? g->shadeAt : NULL);
+		g->shadeTop = shaded ? top : g->shadeTop;
 	}
-	if (g->depthWords && op >= 0x08 && op <= 0x0F && ((op & 4) || rdpShadeUsed(r))) {
-		g->shadeTop = rdpTriangleShade(w, op, g->shadeAt);
+	if (r->zPrim || !isTriangle) {
+		memset(g->depthAt, 0, sizeof g->depthAt);
+		g->depthAt[0] = (int32_t) ((uint32_t) r->primZ << 13);
 	}
 	// A depth image no draw has used for a few fields drawn at another width (a high-resolution
 	// picture where the depth image was): a color image now, until depth is used there again.
@@ -2380,7 +2408,7 @@ static void draw(struct N64* n, struct RDP* r, const uint64_t* w, int op) {
 		}
 		// Otherwise the parts are drawn in order, and they overlap where the outline isn't convex. When
 		// the largest part's outline couldn't grow, that part is drawn already.
-		bool const grows = count && g->cover && r->cycleType < 2;
+		bool const grows = count && growsTriangle(g, r, op & 4);
 		if (!grows || !triangle(n, g, r, &raw[largest])) {
 			for (int i = 0; i < count; ++i) {
 				if (!grows || i != largest) {
@@ -2979,7 +3007,11 @@ struct Glr* glrCreate(struct N64* n) {
 	// shade it steps (hle.c triangle's lean ones).
 	const char* words = settingOf(n, "N64_GL_DEPTH_WORDS");
 	g->depthWords = g->cover && g->scale == 1 && !n->fle && !(words && *words == '0');
-	g->vertexFloats = g->depthWords ? VERTEX_WORDS : VERTEX_FLOATS;
+	// The RDP's own shade steps take 16 more varyings than colours do. On the Pi's GPU (V3D) that leaves too few
+	// registers for four threads: most of these shaders run with two, and games lost 6 to 8% of their speed.
+	const char* shadeWords = settingOf(n, "N64_GL_SHADE_WORDS");
+	g->shadeWords = g->depthWords && (shadeWords && *shadeWords ? *shadeWords != '0' : !strstr(gfxCaps(g->device)->renderer, "V3D"));
+	g->vertexFloats = g->shadeWords ? VERTEX_WORDS : VERTEX_FLOATS;
 	// The RDP's decals into 8-bit images (a 2000 3D platformer's shadows) and the GPU's depth: by default
 	// they're drawn without a depth test, which can spill a shadow past an edge. N64_GL_DEPTH_BACK (the
 	// core's Decal Depth option) 1 copies the GPU's depth back to RDRAM first (depthToRdram), which is
@@ -3008,6 +3040,7 @@ struct Glr* glrCreate(struct N64* n) {
 	// coverage mark and the depth upload from RDRAM.
 	static const struct GfxCode draws[5] = { GFX_CODE(draw_frag), GFX_CODE(depth_draw_frag), GFX_CODE(fetch_draw_frag), GFX_CODE(fetch_depth_draw_frag),
 		                                     GFX_CODE(fetch_words_draw_frag) };
+	static const struct GfxCode shadeWordsDraw = GFX_CODE(fetch_words_shade_draw_frag);
 	static const char* const names[5] = { "draw", "draw (depth)", "draw (fetch)", "draw (fetch, depth)", "draw (fetch, depth words)" };
 	struct GfxProgramInfo info = { .vertex = GFX_CODE(draw_vert), .constantBytes = 32, .specs = 6 };
 	for (int l = 0; l < LEVELS; ++l) {
@@ -3020,8 +3053,8 @@ struct Glr* glrCreate(struct N64* n) {
 		if ((fetches && !g->fetch) || (i == 4 && !g->depthWords)) {
 			continue;
 		}
-		info.vertex = i == 4 ? (struct GfxCode) GFX_CODE(words_draw_vert) : (struct GfxCode) GFX_CODE(draw_vert);
-		info.fragment = draws[i];
+		info.vertex = g->shadeWords && i == 4 ? (struct GfxCode) GFX_CODE(shade_draw_vert) : (struct GfxCode) GFX_CODE(draw_vert);
+		info.fragment = g->shadeWords && i == 4 ? shadeWordsDraw : draws[i];
 		info.bindings[BIND_TARGET] = fetches ? GFX_BIND_TARGET : GFX_BIND_NONE;
 		info.bindings[BIND_WORDS] = i == 4 ? GFX_BIND_TARGET : GFX_BIND_NONE;
 		info.name = names[i];
@@ -3044,7 +3077,7 @@ struct Glr* glrCreate(struct N64* n) {
 		return NULL;
 	}
 	fprintf(stderr, "GPU renderer on %s%s%s%s\n", caps->renderer, g->fetch ? " (blending in the shader)" : "", g->cover ? " (coverage)" : "",
-	        g->depthWords ? " (depth words)" : "");
+	        g->depthWords ? (g->shadeWords ? " (depth and shade words)" : " (depth words)") : "");
 	// Make the pipeline for the program for any key first, in the background.
 	struct GfxState any = { 0 };
 	vertexState(g, &any);

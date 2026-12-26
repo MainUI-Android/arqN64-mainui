@@ -177,16 +177,14 @@ void rdpLastCombined(struct N64*, struct RDP*, const uint64_t* w, int op);
 // that encoding, and the blender's shifts for memory alpha compare against it.
 int rdpTriangleDz(const uint64_t* w, int op);
 int rdpDzEncode(int dz);
-// A triangle's depth for working it out per pixel as the RDP does: its value on the major edge at row 0
-// (the command's start stepped back there), and its steps per row along that edge, across and down. All
-// zero for a triangle without depth.
-void rdpTriangleDepth(const uint64_t* w, int op, int32_t out[4]);
 // Whether the combiner or the blender takes the shade.
 bool rdpShadeUsed(const struct RDP* r);
-// A triangle's shade for draw.frag's pixelShade: the start at row 0 and the steps, the bits of them that
-// reach the colour packed into three words a channel (red, green, blue and alpha each time). Returns the four
-// steps' across top bits, which don't fit.
-uint32_t rdpTriangleShade(const uint64_t* w, int op, uint32_t out[12]);
+// A triangle's depth and shade for working them out per pixel as the RDP does. depth gets its value on the
+// major edge at row 0 (the command's start stepped back there), and its steps per row along that edge, across
+// and down, all zero for a triangle without depth. shade (unless NULL) gets the same for draw.frag's
+// pixelShade, the bits of them that reach the colour packed into three words a channel (red, green, blue and
+// alpha each time). Returns the four shade steps' across top bits, which don't fit.
+uint32_t rdpTriangleSteps(const uint64_t* w, int op, int32_t depth[4], uint32_t* shade);
 // The depth image's depth at a pixel, 0 to 1.
 float rdpDepthAt(struct N64*, struct RDP*, int x, int y);
 // The same in the depth image at zAddr, width pixels a row.

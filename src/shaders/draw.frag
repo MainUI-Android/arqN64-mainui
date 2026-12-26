@@ -8,7 +8,7 @@
 // key comes from push constants instead. That gives one pipeline for every key, which draws while the
 // key's own pipeline is built in the background.
 //
-// There are four builds. The plain one lets the GPU's blend unit blend with the image, as glr.c's modes
+// There are five builds. The plain one lets the GPU's blend unit blend with the image, as glr.c's modes
 // say. FETCH reads the image's pixel where it draws (framebuffer fetch) and blends the way the RDP does.
 // Each of those also comes with DEPTH, which writes the fragment's depth (the primitive's depth,
 // MODE_PRIM_DEPTH). Pipelines that don't need it leave DEPTH out so the GPU can test depth early.
@@ -18,6 +18,7 @@
 // edges, and the shader decides whether to keep the pixel, blends it and writes its coverage the way
 // rdp.c shadePixel does. WORDS adds the depth image's words as a second target, so the coverage path can
 // test and write depth with the RDP's own rules rather than the GPU's depth test.
+// SHADE adds the RDP's own steps for the shade, in place of colours the GPU interpolates.
 
 // The combine mode's high and low words, the modes (glr.c's MODE_*) and the level of detail. In LOD,
 // bit 0 means it's worked out, 1 that it picks the tiles, 2 sharpen, 3 detail, bits 4-6 hold the
@@ -74,7 +75,7 @@ layout(input_attachment_index = 0, set = 0, binding = 10) uniform subpassInput t
 layout(input_attachment_index = 1, set = 0, binding = 11) uniform highp usubpassInput words;
 #endif
 
-#ifndef WORDS
+#ifndef SHADE
 layout(location = 0) in vec4 vShade;
 #endif
 layout(location = 1) in vec3 vTex;
@@ -83,11 +84,11 @@ layout(location = 2) flat in uvec2 vSeq;
 // The primitive's edges (glr.c coverEdges)
 layout(location = 3) flat in ivec4 vEdges0;
 layout(location = 4) flat in ivec4 vEdges1;
-// Its depth (rdpTriangleDepth): the value on the major edge at row 0, then its steps per row, across and
+// Its depth (rdpTriangleSteps): the value on the major edge at row 0, then its steps per row, across and
 // down
 layout(location = 5) flat in ivec4 vDepth;
-#ifdef WORDS
-// Its shade (rdpTriangleShade): the value at row 0, its steps down the major edge and across, the correction
+#ifdef SHADE
+// Its shade (rdpTriangleSteps): the value at row 0, its steps down the major edge and across, the correction
 // to the edge, and the step down for the samples
 layout(location = 6) flat in uvec4 vShadeAt;
 layout(location = 7) flat in uvec4 vShadeRow;
@@ -507,6 +508,7 @@ int pixelDepth(ivec2 at) {
 	z = (((z >> 5) - 0x20000) << 13 >> 13) + 0x20000;
 	return clamp(z, 0, 0x3FFFF);
 }
+#ifdef SHADE
 // The pixel's shade the same way (rdp.c rowAttributes and triangleAs): the steps wrap, so a colour that runs
 // past its 9 bits comes round again, and of those 256 to 383 show as 255 and the rest above as 0.
 vec4 pixelShade(ivec2 at) {
@@ -519,6 +521,7 @@ vec4 pixelShade(ivec2 at) {
 	ivec4 s = ivec4(((((v >> 14) << 2) + uint(at.x) * (vShadeX >> 14) + uint(at.y) * vShadeDown) >> 4) & 0x1FFu);
 	return vec4(mix(min(s, ivec4(255)), ivec4(0), greaterThan(s, ivec4(383)))) / 255.0;
 }
+#endif
 #endif
 
 // The RDP's bit-serial divider for an antialiased blend (rdp.c blendDivide). d holds the top bits of the
@@ -581,7 +584,7 @@ void main() {
 	if (masked) samples = coverage(firstIn, sampleAt);
 	bool none = masked && (aa ? samples == 0 : !firstIn);
 	combined = readsCombined() ? u.lastCombined : vec4(0.0);
-#ifdef WORDS
+#ifdef SHADE
 	shade = masked && (modes & 16u) != 0u ? pixelShade(sampleAt) : vec4(0.0);
 #else
 	shade = (modes & 16u) != 0u ? vShade : vec4(0.0);
