@@ -183,6 +183,12 @@ int rdpDivide(int st, int w, bool carry, int shift, int rcp) {
 	}
 	return shift != 14 ? prod >> (13 - shift) : int(uint(prod) << 1);
 }
+// A rectangle's S and T stepped as the RDP does, where glr.c sends them in the edges (edge 6 below zero).
+ivec2 rectangleCoord() {
+	ivec2 p = ivec2(gl_FragCoord.xy);
+	p = (vEdges1.z & 1) != 0 ? p.yx : p;
+	return clamp(ivec2(vEdges0.x + p.x * vEdges0.y, vEdges0.z + p.y * vEdges0.w) >> 5, ivec2(-0x10000), ivec2(0xFFFF));
+}
 ivec2 texCoord() {
 	vec3 top = vTex - 0.5 * dFdx(vTex) - 0.5 * dFdy(vTex);
 	int s, tt;
@@ -198,6 +204,8 @@ ivec2 texCoord() {
 		int rcp = ((e.y * (norm & 0xFF)) >> 10) + e.x;
 		s = rdpDivide(int(floor(top.x * 32.0 + 0.01)), w, carry, shift, rcp);
 		tt = rdpDivide(int(floor(top.y * 32.0 + 0.01)), w, carry, shift, rcp);
+	} else if (vEdges1.z < 0) {
+		return rectangleCoord();
 	} else {
 		s = int(floor(top.x * 32.0 + 0.01)), tt = int(floor(top.y * 32.0 + 0.01));
 	}
@@ -210,6 +218,7 @@ vec2 texCoordFloat() {
 	return top.xy * 32.0 / (u.persp != 0 ? top.z : 1.0);
 }
 ivec2 texCoordSimple() {
+	if (vEdges1.z < 0) return rectangleCoord();
 	return ivec2(clamp(floor(texCoordFloat() + 0.01), -65536.0, 65535.0));
 }
 // Finds where the image keeps the tile's four filter texels (s0 t0, s1 t0, s0 t1, s1 t1). A column past
@@ -801,6 +810,8 @@ void main() {
 		color.a = float(kept * 32 + 16) / 255.0;
 #ifdef WORDS
 		if ((zFlags & 2u) != 0u) wordOut = uvec4(uint(zCompress(z) | dzEnc >> 2) | uint(dzEnc & 3) << 16u);
+		// Kept by a draw that only compares, where glr.c's wordsBack leaves the target on.
+		else if ((zFlags & 1u) != 0u) wordOut = subpassLoad(words);
 #endif
 		return;
 	}
