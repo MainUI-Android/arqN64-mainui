@@ -240,6 +240,8 @@ struct Glr {
 	// N64_GL_BACKGROUND=0: each key draws with its own program from its first draw. Its pipeline is made
 	// right then and waited for, and the program for any key is never used.
 	bool wait;
+	// The device is Vulkan's, where a draw can make a program while the background makes another.
+	bool vulkan;
 	// The game's keys from earlier runs (glesCacheDirectory), whose pipelines are requested again when
 	// the renderer starts. pending holds them and pendingDone counts those requested so far, either all
 	// at once or a few a frame through glrPrecompile.
@@ -1259,12 +1261,20 @@ static void flushBatch(struct N64* n, struct Glr* g) {
 			program = NULL;
 		}
 	}
-	bool const any = !program;
-	if (any) {
-		memset(st.specs, 0, sizeof st.specs);
-		st.specs[5] = g->variant | 1;
-		st.noFetch = false;
+	if (!program) {
+		struct GfxState all = st;
+		memset(all.specs, 0, sizeof all.specs);
+		all.specs[5] = g->variant | 1;
+		all.noFetch = false;
 		program = drawProgram(g, 0, true);
+		// The program for any key takes a slow GPU's driver seconds to make, a key's own a fraction of one.
+		// Vulkan makes that one here while the other is made in the background.
+		if (p && g->vulkan && !gfxPrepared(d, program, &all, layoutOf(g))) {
+			gfxPrepare(d, program, &all, layoutOf(g));
+			program = drawProgram(g, p->key.modes, false);
+		} else {
+			st = all;
+		}
 	}
 	uint32_t const key[8] = { s->anyKey[0], s->anyKey[1], s->anyKey[2], s->anyKey[3], s->anyFlags[0], s->anyFlags[1], s->anyFlags[2], s->anyFlags[3] };
 	gfxUse(d, program, &st);
@@ -2993,6 +3003,7 @@ struct Glr* glrCreate(struct N64* n) {
 	}
 	GfxDevice* d = g->device;
 	const struct GfxCaps* caps = gfxCaps(d);
+	g->vulkan = strstr(caps->renderer, "(Vulkan") != NULL;
 	const char* scale = settingOf(n, "N64_GL_SCALE");
 	g->scale = scale && *scale >= '1' && *scale <= '8' ? *scale - '0' : 1;
 	// No larger than the GPU's images can be.
@@ -3098,6 +3109,11 @@ struct Glr* glrCreate(struct N64* n) {
 	any.depthTest = any.depthWrite = !g->depthWords, any.depthCompare = GFX_LESS_EQUAL;
 	any.specs[5] = g->variant | 1;
 	gfxPrepare(d, drawProgram(g, 0, true), &any, layoutOf(g));
+	if (g->depthWords) {
+		// Drawing without depth masks the words off, which can take a pipeline of its own.
+		any.noTargets = 2;
+		gfxPrepare(d, drawProgram(g, 0, true), &any, layoutOf(g));
+	}
 	// The programs the game used before, made now rather than at the draws that first need them.
 	const char* precompile = settingOf(n, "N64_GL_PRECOMPILE");
 	bool const preload = !(precompile && *precompile == '0'), stepped = precompile && *precompile == '2';
