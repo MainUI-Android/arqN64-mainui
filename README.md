@@ -106,8 +106,10 @@ effect while the game runs, the Expansion Pak's when the game restarts.
 - **Expansion Pak.** Off is a console without one: 4 MB, and nothing past it for a game that looks
   (games that need the pak say so). Auto leaves it out for the retail games known not to use it (run
   with and without one, checked against Nintendo's list of the games that do) and keeps it for
-  everything else: games that use it, hacks, homebrew and disks. As on a console, a change takes
-  effect when the game restarts.
+  everything else: games that use it, hacks, homebrew and disks. A cheat that writes to the pak's
+  memory gets it too, if it's on as the game starts; turned on later, it waits for a restart. As on
+  a console, a change takes effect when the game restarts. A save state brings back the memory it was
+  made with.
 
 ### Video
 

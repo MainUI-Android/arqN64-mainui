@@ -151,7 +151,7 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 	  "A faster CPU, RSP and RDP for less slowdown and shorter loading.",
 	  NULL, "system", { { "1", "Off" }, { "1.5", "1.5x" }, { "2", "2x" }, { "2.5", "2.5x" }, { "3", "3x" }, { "4", "4x" }, { NULL, NULL } }, "1" },
 	{ "arq_n64_expansion", "Expansion Pak", NULL,
-	  "The 4 MB memory add-on some games need or use for extras. Auto: on, except for retail games known not to use it. Off: as without one, for games and hacks that need that. Takes effect when the game restarts.",
+	  "The 4 MB memory add-on some games need or use for extras. Auto: on, except for retail games known not to use it (with a cheat that needs it on as the game starts, on). Off: as without one, for games and hacks that need that. Takes effect when the game restarts.",
 	  NULL, "system", { { "auto", "Auto" }, { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "auto" },
 	{ "arq_n64_frameskip", "Frame Skip", NULL,
 	  "Skips drawing frames for full speed on slow devices. Auto: only when it falls behind.",
@@ -325,6 +325,10 @@ static bool loadedVulkan, rendererTold;
 // which runs the same GPU renderer on the frontend's Vulkan device.
 static const char* renderer(void) {
 	const char* value = optionValue(environment, "arq_n64_renderer");
+	// The fast renderer where the driver draws the GPU one's pictures wrong.
+	if (value && !strcmp(value, "gpu") && rdpGpuWrong()) {
+		return "gl";
+	}
 	if (value && (!strcmp(value, "gpu") || !strcmp(value, "cpu"))) {
 		return value;
 	}
@@ -454,6 +458,9 @@ static int glScale(void) {
 // other options (applyOptions), when it keeps it.
 static char madeExpansion[16];
 static bool expansionTold, rebuilding;
+// Auto fits the Expansion Pak for a cheat that uses its memory, on as the game starts. started: the game
+// has run or a state was loaded, so it would take a restart.
+static bool cheatPak, cheatPakTold, started;
 // The state's size, the largest this session has had: a Restart with the Expansion Pak changed
 // makes it larger or smaller, and smaller states fit.
 static size_t stateSize;
@@ -471,7 +478,8 @@ static const char* settings(const char* name) {
 	}
 	if (!strcmp(name, "N64_EXPANSION")) {
 		// A machine made again for other options keeps the memory the game booted with.
-		return rebuilding ? madeExpansion : expansionSetting();
+		const char* const expansion = rebuilding ? madeExpansion : expansionSetting();
+		return cheatPak && !strcmp(expansion, "auto") ? "1" : expansion;
 	}
 	if (!strcmp(name, "N64_OVERCLOCK")) {
 		return overclock();
@@ -1194,10 +1202,14 @@ static void showProgress(int done, int total) {
 
 // What HLE gave up for this game, said once: a graphics microcode it doesn't know (run on the RSP). Not
 // when Graphics Microcode is Game's Own, which runs every one there.
-static bool toldRsp;
+static bool toldRsp, toldGpu;
 
 static void tellFallbacks(void) {
 	char text[160];
+	if (!toldGpu && rdpGpuWrong() && optionIs(environment, "arq_n64_renderer", "gpu")) {
+		notify("This graphics driver draws the GPU renderer's pictures wrong: using the fast one. CPU is exact.");
+		toldGpu = true;
+	}
 	if (!toldRsp && machine->accuracy == ACCURACY_HLE && !machine->gfxRsp && machine->stats.gfxRsp) {
 		snprintf(text, sizeof(text), "HLE doesn't know this graphics microcode (%s): it runs on the RSP, slower.", machine->stats.gfxRspUcode);
 		notify(text);
@@ -1410,6 +1422,7 @@ bool retro_load_game(const struct retro_game_info* info) {
 	}
 	const char* saveDir = NULL;
 	paksInit(environment(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &saveDir) ? saveDir : NULL);
+	cheatPak = false;
 	machine = startMachine();
 	if (!machine) {
 		logMessage(RETRO_LOG_ERROR, "this game can't be loaded");
@@ -1419,7 +1432,8 @@ bool retro_load_game(const struct retro_game_info* info) {
 	rememberSettings(true);
 	saveExport();
 	saveGiven = false;
-	toldRsp = false;
+	started = cheatPakTold = false;
+	toldRsp = toldGpu = false;
 	struct retro_rumble_interface rumble;
 	setRumble = environment(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble) ? rumble.set_rumble_state : NULL;
 	memset(rumbling, 0, sizeof(rumbling));
@@ -1485,11 +1499,27 @@ void retro_reset(void) {
 	if (cheatCart) {
 		cheatTopLoad();
 	}
+	cheatPak = cheatsNeedPak(&cheats);
 	machine = startMachine();
 	if (machine) {
 		saveImport();
 		rememberSettings(true);
 	}
+}
+
+// A cheat that needs the Expansion Pak and a machine without it: Auto starts the game again with it if
+// it hasn't run yet; otherwise the player is told once.
+static void cheatPakCheck(void) {
+	bool const missing = machine->ramSize < RDRAM_SIZE && cheatsNeedPak(&cheats);
+	bool const automatic = !strcmp(expansionSetting(), "auto");
+	if (missing && automatic && !started) {
+		retro_reset();
+	} else if (missing && !cheatPakTold) {
+		notify(automatic ? "A cheat needs the Expansion Pak: restart the game to use it"
+		                 : "A cheat needs the Expansion Pak: turn it on and restart the game to use it");
+	}
+	cheatPakTold = missing;
+	started = true;
 }
 
 // The stick as the controller reports it from ix, iy (-32768 to 32767) times the sensitivity: about 80
@@ -1845,7 +1875,7 @@ static void rememberSettings(bool booted) {
 		snprintf(madeValues[i], sizeof(madeValues[i]), "%s", value ? value : "");
 	}
 	if (booted) {
-		const char* value = settings("N64_EXPANSION");
+		const char* value = expansionSetting();
 		snprintf(madeExpansion, sizeof(madeExpansion), "%s", value ? value : "");
 		expansionTold = false;
 	}
@@ -1947,6 +1977,10 @@ void retro_run(void) {
 		return;
 	}
 	optionsRefresh(environment);
+	cheatPakCheck();
+	if (!machine) {
+		return;
+	}
 	applyOptions();
 	if (!saveGiven) {
 		saveImport();
@@ -2062,8 +2096,16 @@ static bool quickState(void) {
 	       (context == RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_INSTANCE || context == RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY);
 }
 
+// Netplay's states: another machine's too, which may have the Expansion Pak where this one doesn't.
+static bool netplayState(void) {
+	int context = RETRO_SAVESTATE_CONTEXT_NORMAL;
+	return environment(RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT, &context) && context == RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY;
+}
+
 size_t retro_serialize_size(void) {
-	size_t const size = n64StateSize(machine);
+	// With a cheat that fits the Expansion Pak on the first run, the size it will have. In netplay always
+	// that of a machine with it: a guest takes only a state of its own size.
+	size_t const size = n64StateSize(machine && ((!started && cheatsNeedPak(&cheats)) || netplayState()) ? NULL : machine);
 	if (!machine) {
 		return size;
 	}
@@ -2082,6 +2124,11 @@ bool retro_serialize(void* data, size_t size) {
 		glesResume();
 	}
 	bool saved = n64StateSave(machine, data, size, quickState());
+	// Netplay compares its sides' whole states.
+	size_t const used = n64StateSize(machine);
+	if (saved && size > used && netplayState()) {
+		memset((uint8_t*) data + used, 0, size - used);
+	}
 	if (own) {
 		glesYield();
 	}
@@ -2106,6 +2153,7 @@ bool retro_unserialize(const void* data, size_t size) {
 	}
 	// The state's saves stand (the save file takes them on the next run).
 	saveGiven |= loaded;
+	started |= loaded;
 	return loaded;
 }
 

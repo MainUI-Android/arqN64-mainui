@@ -107,6 +107,14 @@ struct RDP {
 		int clock;
 		bool on;
 	} late;
+	// Chroma keying as Set Key GB and Set Key R send it, and taken apart (setKey). A save state keeps the
+	// commands in place of the combiner's pointers (rdpKeyPut).
+	uint64_t keyGB;
+	uint32_t keyR;
+	int keyCenter[3], keyScale[3], keyWidth[3];
+	// While the primitive's last cycle reads texel 1: the next pixel's texel 0, which is what that is.
+	struct Color nextTexel;
+	bool nextOn;
 };
 #define RDP_SAVED offsetof(struct RDP, late)
 
@@ -170,6 +178,7 @@ void rdpDrawSoftware(struct N64*, struct RDP*, const uint64_t* w, int op);
 // Whether the combiner reads a texel in either cycle: a triangle without texture coefficients still
 // samples then, at S, T and W of zero.
 bool rdpTexelsUsed(const struct RDP*);
+bool rdpNextTexelUsed(const struct RDP*);
 // What the last pixel a primitive draws leaves for the next one's COMBINED input (lastCombined),
 // for a primitive another renderer draws.
 void rdpLastCombined(struct N64*, struct RDP*, const uint64_t* w, int op);

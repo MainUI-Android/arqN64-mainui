@@ -257,8 +257,9 @@ static uint8_t tmemByte(struct RDP* r, uint32_t addr) {
 	return r->tmem[addr & 0xFFF];
 }
 
-static inline __attribute__((always_inline)) struct Color tlutColor(struct RDP* r, int index, bool ia) {
-	uint32_t a = 0x800 + index * 8;
+// Each of a palette entry's four copies has its own fetch: a pixel's four texels take one each.
+static inline __attribute__((always_inline)) struct Color tlutColor(struct RDP* r, int index, bool ia, int lane) {
+	uint32_t a = 0x800 + index * 8 + lane * 2;
 	uint16_t v = (uint16_t) (tmemByte(r, a) << 8 | tmemByte(r, a + 1));
 	if (ia) {
 		return (struct Color) { v >> 8, v >> 8, v >> 8, v & 255 };
@@ -277,7 +278,7 @@ enum TexelKind {
 // Only the TLUT mode sends texels through the palette: color-indexed ones without it are their index in
 // all four channels (4-bit ones with the tile's palette number above), which a game drawing a shadow
 // into an 8-bit image and blending with it as an alpha mask depends on.
-static enum TexelKind texelKind(const struct RDP* r, const struct Tile* t) {
+static inline __attribute__((always_inline)) enum TexelKind texelKind(const struct RDP* r, const struct Tile* t) {
 	bool tlut = (r->otherModes >> 47) & 1, ia = (r->otherModes >> 46) & 1;
 	switch (t->size) {
 	case 0:
@@ -287,10 +288,10 @@ static enum TexelKind texelKind(const struct RDP* r, const struct Tile* t) {
 	case 2:
 		return t->format == 1 ? TK_YUV16 : t->format == 3 ? TK_IA16 : tlut ? (ia ? TK_CI16_IA : TK_CI16) : TK_RGBA16;
 	}
-	return TK_RGBA32;
+	return tlut ? (ia ? TK_CI16_IA : TK_CI16) : TK_RGBA32;
 }
 
-static inline __attribute__((always_inline)) struct Color texel(struct RDP* r, const struct Tile* t, int s, int tt, enum TexelKind kind) {
+static inline __attribute__((always_inline)) struct Color texel(struct RDP* r, const struct Tile* t, int s, int tt, enum TexelKind kind, int lane) {
 	uint32_t base = t->tmem * 8 + tt * t->line * 8;
 	uint32_t swap = tt & 1 ? 4 : 0;
 	switch (kind) {
@@ -298,7 +299,7 @@ static inline __attribute__((always_inline)) struct Color texel(struct RDP* r, c
 		uint32_t a = (base + (s >> 1)) ^ swap;
 		int v = s & 1 ? tmemByte(r, a) & 15 : tmemByte(r, a) >> 4;
 		if (kind == TK_CI4 || kind == TK_CI4_IA) {
-			return tlutColor(r, t->palette << 4 | v, kind == TK_CI4_IA);
+			return tlutColor(r, t->palette << 4 | v, kind == TK_CI4_IA, lane);
 		}
 		if (kind == TK_CI4_RAW) {
 			int i = t->palette << 4 | v;
@@ -314,7 +315,7 @@ static inline __attribute__((always_inline)) struct Color texel(struct RDP* r, c
 	case TK_I8: case TK_IA8: case TK_CI8: case TK_CI8_IA: {
 		int v = tmemByte(r, (base + s) ^ swap);
 		if (kind == TK_CI8 || kind == TK_CI8_IA) {
-			return tlutColor(r, v, kind == TK_CI8_IA);
+			return tlutColor(r, v, kind == TK_CI8_IA, lane);
 		}
 		if (kind == TK_IA8) {
 			return (struct Color) { (v >> 4) * 17, (v >> 4) * 17, (v >> 4) * 17, (v & 15) * 17 };
@@ -336,7 +337,7 @@ static inline __attribute__((always_inline)) struct Color texel(struct RDP* r, c
 			return (struct Color) { v >> 8, v >> 8, v >> 8, v & 255 };
 		}
 		if (kind != TK_RGBA16) {
-			return tlutColor(r, v >> 8, kind == TK_CI16_IA);
+			return tlutColor(r, v >> 8, kind == TK_CI16_IA, lane);
 		}
 		int cr = (v >> 11) & 31, cg = (v >> 6) & 31, cb = (v >> 1) & 31;
 		return (struct Color) { cr << 3 | cr >> 2, cg << 3 | cg >> 2, cb << 3 | cb >> 2, v & 1 ? 255 : 0 };
@@ -404,10 +405,17 @@ static inline __attribute__((always_inline)) int texMask(int c, int mask, bool m
 	return c;
 }
 
+// Mid-texel sampling at the middle of four texels: their average.
+static __attribute__((noinline, cold)) struct Color midTexel(struct RDP* r, const struct Tile* tile, int s0, int t0, int s1, int t1, enum TexelKind kind) {
+	i4 const sum = lanes(texel(r, tile, s0, t0, kind, 0)) + lanes(texel(r, tile, s1, t0, kind, 1)) +
+	               lanes(texel(r, tile, s0, t1, kind, 2)) + lanes(texel(r, tile, s1, t1, kind, 3));
+	return color((sum + 2) >> 2);
+}
+
 static inline __attribute__((always_inline)) struct Color sampleAs(struct RDP* r, const struct Tile* tile, int s, int t, bool bilerp,
                                                                     enum TexelKind kind) {
 	uint64_t m = r->otherModes;
-	bool quad = (m >> 45) & 1, tlut = (m >> 47) & 1, midMode = (m >> 40) & 1;
+	bool quad = (m >> 45) & 1, tlut = (m >> 47) & 1, midMode = (m >> 44) & 1;
 	int cs = texClamp(s, (tile->cmS & 2) || !tile->maskS, tile->sl, tile->sh, tile->shiftS);
 	int ct = texClamp(t, (tile->cmT & 2) || !tile->maskT, tile->tl, tile->th, tile->shiftT);
 	int fs = quad || tlut ? cs & 31 : 0, ft = quad || tlut ? ct & 31 : 0;
@@ -417,23 +425,18 @@ static inline __attribute__((always_inline)) struct Color sampleAs(struct RDP* r
 	int t0 = texMask(ct, tile->maskT, tile->cmT & 1), t1 = texMask(ct + 1, tile->maskT, tile->cmT & 1);
 	int tdiff = t1 - t0 < -255 ? -255 : t1 - t0;
 	t1 = (t0 & 0xFF) + tdiff, t0 &= 0xFF;
-	bool mid = midMode && bilerp && fs == 16 && ft == 16;
-	if (mid) {
-		sum = 0;
+	if (__builtin_expect(midMode && bilerp, 0) && fs == 16 && ft == 16) {
+		return quad ? midTexel(r, tile, s0, t0, s1, t1, kind) : midTexel(r, tile, s0, t0, s0, t0, kind);
 	}
 	int bs = sum >= 32 ? s1 : s0, bt = sum >= 32 ? t1 : t0;
 	if (tlut && !quad) {
 		bs = s0, bt = t0, s1 = s0, t1 = t0;
 	}
-	struct Color base = texel(r, tile, bs, bt, kind);
-	if (mid) {
-		i4 sum4 = lanes(base) + lanes(texel(r, tile, s1, t0, kind)) + lanes(texel(r, tile, s0, t1, kind)) + lanes(texel(r, tile, s1, t1, kind));
-		return color((sum4 + 2) >> 2);
-	}
+	struct Color base = texel(r, tile, bs, bt, kind, sum >= 32 ? 3 : 0);
 	if (!bilerp || !(quad || tlut)) {
 		return base;
 	}
-	i4 b = lanes(base), t10 = lanes(texel(r, tile, s1, t0, kind)), t01 = lanes(texel(r, tile, s0, t1, kind));
+	i4 b = lanes(base), t10 = lanes(texel(r, tile, s1, t0, kind, 1)), t01 = lanes(texel(r, tile, s0, t1, kind, 2));
 	int fx = sum >= 32 ? 32 - ft : fs, fy = sum >= 32 ? 32 - fs : ft;
 	return color((((t10 - b) * fx + (t01 - b) * fy + 0x10) >> 5) + b);
 }
@@ -465,7 +468,7 @@ static inline __attribute__((always_inline)) void tileImageKind(struct RDP* r, c
 		uint32_t palette[256];
 		int const count = four ? 16 : 256;
 		for (int i = 0; i < count; ++i) {
-			struct Color c = tlutColor(r, four ? t->palette << 4 | i : i, ia);
+			struct Color c = tlutColor(r, four ? t->palette << 4 | i : i, ia, 0);
 			palette[i] = (uint32_t) c.r | (uint32_t) c.g << 8 | (uint32_t) c.b << 16 | (uint32_t) c.a << 24;
 		}
 		for (int y = 0; y < h; ++y) {
@@ -498,7 +501,7 @@ static inline __attribute__((always_inline)) void tileImageKind(struct RDP* r, c
 	}
 	for (int y = 0; y < h; ++y) {
 		for (int x = 0; x < w; ++x) {
-			struct Color c = texel(r, t, x, y, kind);
+			struct Color c = texel(r, t, x, y, kind, 0);
 			if (converted) {
 				c = convert(r, c);
 			}
@@ -560,6 +563,29 @@ static inline __attribute__((always_inline)) void textures(struct RDP* r, struct
 	}
 }
 
+// The next pixel's texel 0 (at this pixel's level of detail), which the last cycle reads as its texel 1.
+static __attribute__((noinline)) void nextTexture(struct RDP* r, struct Pixel* p, int tile, int s, int t, int cycleType) {
+	bool const filter = (r->otherModes >> 43) & 1;
+	sample(r, tile, s, t, filter, &r->nextTexel);
+	if (!filter) {
+		r->nextTexel = convert(r, r->nextTexel);
+	}
+	if (cycleType != 1) {
+		p->tex1 = r->nextTexel;
+	}
+}
+
+// Whether the last cycle reads texel 1. The pipeline has moved on by then: it is the next pixel's texel 0.
+static bool nextTexelUsed(const struct RDP* r) {
+	uint64_t const c = r->combine;
+	int const m = (c >> 32) & 31;
+	return r->cycleType < 2 && (((c >> 37) & 15) == 2 || ((c >> 24) & 15) == 2 || m == 2 || m == 9 || ((c >> 6) & 7) == 2 ||
+	                            ((c >> 21) & 7) == 2 || ((c >> 3) & 7) == 2 || ((c >> 18) & 7) == 2 || (c & 7) == 2);
+}
+bool rdpNextTexelUsed(const struct RDP* r) {
+	return nextTexelUsed(r);
+}
+
 // ---- Combiner and blender
 
 static int rgbInput(struct RDP* r, struct Pixel* p, int sel, int channel, int which) {
@@ -593,8 +619,14 @@ static int rgbInput(struct RDP* r, struct Pixel* p, int sel, int channel, int wh
 			// the same in each channel (angrylion, paraLLEl-RDP).
 			return (int) ((pixelNoise(r, p->x, p->y, 0) & 7) << 6 | 0x20);
 		}
+		if (which == 1 && sel == 6) {
+			return r->keyCenter[channel];
+		}
 		if (which == 1 && sel == 7) {
 			return r->k4;
+		}
+		if (which == 2 && sel == 6) {
+			return r->keyScale[channel];
 		}
 		if (which == 2) {
 			switch (sel) {
@@ -712,8 +744,14 @@ static struct Input rgbSource(struct RDP* r, int sel, int which, bool* noise) {
 	if (which == 0 && sel == 7) {
 		*noise = true;
 	}
+	if (which == 1 && sel == 6) {
+		return (struct Input) { r->keyCenter, 1 };
+	}
 	if (which == 1 && sel == 7) {
 		return (struct Input) { &r->k4, 0 };
+	}
+	if (which == 2 && sel == 6) {
+		return (struct Input) { r->keyScale, 1 };
 	}
 	if (which == 2) {
 		static const size_t pixelAlpha[] = { offsetof(struct Pixel, combined.a), offsetof(struct Pixel, tex0.a),
@@ -790,6 +828,20 @@ static void setupCombiner(struct RDP* r) {
 		         smallInput(r, s->d.v, false) && smallInput(r, s->alpha[0], false) && smallInput(r, s->alpha[1], false) &&
 		         smallInput(r, s->alpha[2], true) && smallInput(r, s->alpha[3], false);
 	}
+}
+
+static void setKey(struct RDP* r) {
+	uint64_t const gb = r->keyGB;
+	r->keyWidth[0] = (r->keyR >> 16) & 0xFFF, r->keyWidth[1] = (gb >> 44) & 0xFFF, r->keyWidth[2] = (gb >> 32) & 0xFFF;
+	r->keyCenter[0] = (r->keyR >> 8) & 0xFF, r->keyCenter[1] = (gb >> 24) & 0xFF, r->keyCenter[2] = (gb >> 8) & 0xFF;
+	r->keyScale[0] = r->keyR & 0xFF, r->keyScale[1] = (gb >> 16) & 0xFF, r->keyScale[2] = gb & 0xFF;
+}
+
+// The key's commands in a copy for a save state, where the combiner's pointers were.
+void rdpKeyPut(struct RDP* saved) {
+	uint32_t const key[3] = { (uint32_t) (saved->keyGB >> 32), (uint32_t) saved->keyGB, saved->keyR };
+	_Static_assert(sizeof(key) <= sizeof(saved->stage[0].alpha), "room for the key");
+	memcpy(saved->stage[0].alpha, key, sizeof(key));
 }
 
 static void setupModes(struct RDP* r) {
@@ -895,10 +947,13 @@ static inline __attribute__((always_inline)) struct Color combinePixel(struct RD
 	p->combined = r->lastCombined;
 	struct Color c = combineCycle(r, p, cycleType == 1 ? 0 : 1);
 	if (cycleType == 1) {
-		// The second cycle sees the pipelined texels: texel 1 as texel 0 (and texel 0 as texel 1, as
-		// paraLLEl-RDP has it for the next pixel's).
+		// The second cycle sees the pipelined texels: texel 1 as texel 0, and the next pixel's texel 0
+		// as texel 1.
 		struct Color t = p->tex0;
 		p->tex0 = p->tex1, p->tex1 = t;
+		if (__builtin_expect(r->nextOn, 0)) {
+			p->tex1 = r->nextTexel;
+		}
 		p->combined = c;
 		c = combineCycle(r, p, 1);
 	}
@@ -906,11 +961,40 @@ static inline __attribute__((always_inline)) struct Color combinePixel(struct RD
 	return c;
 }
 
+// Chroma keying, after the last cycle's equation: the colour is that cycle's first input, and the
+// result is its alpha, how far inside the key's width the channel nearest the edge is (the
+// equation's product with its fraction is the distance from the key's centre).
+static __attribute__((noinline)) int keyPixel(struct RDP* r, struct Pixel* p, struct Color* c) {
+	uint64_t const m = r->combine;
+	int* out = &c->r;
+	int nearest = 0xFF;
+	for (int ch = 0; ch < 3; ++ch) {
+		int const first = rgbInput(r, p, (m >> 37) & 15, ch, 0), a = ext9(first), b = ext9(rgbInput(r, p, (m >> 24) & 15, ch, 1));
+		int const scale = sign9(rgbInput(r, p, (m >> 32) & 31, ch, 2)), d = ext9(rgbInput(r, p, (m >> 6) & 7, ch, 3));
+		int distance = (int32_t) ((uint32_t) ((a - b) * scale + (d << 8) + 0x80) << 15) >> 15;
+		if (distance > 0) {
+			distance = (distance & 15) == 8 ? 16 - distance : -distance;
+		}
+		distance += r->keyWidth[ch] << 4;
+		nearest = distance < nearest ? distance : nearest;
+		out[ch] = first;
+	}
+	return nearest < 0 ? 0 : nearest;
+}
+
 static inline __attribute__((always_inline)) void shadePixel(struct N64* n, struct RDP* r, int x, int y, struct Pixel* p, int cycleType, struct Color* only) {
 	p->x = x, p->y = y;
 	int z = r->zPrim ? r->primZ : p->z;
 	z = z < 0 ? 0 : z > 0x3FFFF ? 0x3FFFF : z;
 	struct Color c = combinePixel(r, p, cycleType);
+	bool const key = (r->otherModes >> 40) & 1;
+	int keyAlpha = 0;
+	if (__builtin_expect(key, 0)) {
+		// (a copy, so that the colour itself stays in registers)
+		struct Color keyed = c;
+		keyAlpha = keyPixel(r, p, &keyed);
+		c = keyed;
+	}
 	r->lastPos = r->seq << 24 | (uint64_t) y << 12 | (uint32_t) x;
 	c = (struct Color) { clamp9(c.r), clamp9(c.g), clamp9(c.b), clamp9(c.a) };
 	int rgbDither, alphaDither;
@@ -931,6 +1015,9 @@ static inline __attribute__((always_inline)) void shadePixel(struct N64* n, stru
 		cvg = scaled >> 5;
 	}
 	alpha = r->cvgAlpha ? scaled : alpha + alphaDither;
+	if (__builtin_expect(key, 0) && !r->cvgAlpha) {
+		alpha = keyAlpha;
+	}
 	c.a = alpha < 0 ? 0 : alpha > 255 ? 255 : alpha;
 	if (cycleType != 1) {
 		reference = c.a;
@@ -1271,6 +1358,11 @@ static bool lodFracUsed(struct RDP* r) {
 	return cycle1 || (((r->otherModes >> 52) & 3) == 1 && cycle0);
 }
 
+// A texel step's size: a negative one's is its complement, one less.
+static int lodStep(int d) {
+	return d < 0 ? ~d : d;
+}
+
 // Level of detail from the texel step to the next pixel and the next line: picks the mipmap tiles
 // and the fraction between them (the RDP's rules; Angrylion as the behaviour reference).
 static int levelOfDetail(struct RDP* r, int primTile, int s, int t, int sx, int tx, int sy, int ty, int* t1, int* t2) {
@@ -1280,7 +1372,7 @@ static int levelOfDetail(struct RDP* r, int primTile, int s, int t, int sx, int 
 	             tx < -0x10000 || tx > 0xFFFF || sy < -0x10000 || sy > 0xFFFF || ty < -0x10000 || ty > 0xFFFF;
 	int lod = 0;
 	if (!clamp) {
-		int d[4] = { abs(sx - s), abs(tx - t), abs(sy - s), abs(ty - t) };
+		int d[4] = { lodStep(sx - s), lodStep(tx - t), lodStep(sy - s), lodStep(ty - t) };
 		for (int i = 0; i < 4; ++i) {
 			lod = d[i] > lod ? d[i] : lod;
 		}
@@ -1354,15 +1446,23 @@ void rdpRectBounds(struct RDP* r, uint64_t w0, int* cx0, int* cy0, int* x0, int*
 // Copy mode's texel c at S and T onto its pixel: held back by the alpha compare, and into an 8-bit
 // image from an 8-bit tile the texel's byte itself (a palette index).
 static inline __attribute__((always_inline)) void copyPixel(struct N64* n, struct RDP* r, const struct Tile* tl, int x, int y, int s, int t, struct Color c) {
-	if ((r->otherModes & 1) && c.a == 0) {
+	bool const bytes = r->colorSize == 1 && tl->size == 1;
+	if ((r->otherModes & 1) && c.a == 0 && !bytes) {
 		return;
 	}
-	if (r->colorSize == 1 && tl->size == 1) {
+	if (bytes) {
 		int f;
 		int ss = wrapCoord(s, tl->shiftS, tl->sl, tl->sh, tl->cmS, tl->maskS, &f);
 		int tt = wrapCoord(t, tl->shiftT, tl->tl, tl->th, tl->cmT, tl->maskT, &f);
 		uint32_t a = (tl->tmem * 8 + tt * tl->line * 8 + ss) ^ (tt & 1 ? 4 : 0);
-		n->rdram[(r->colorAddr + y * r->colorWidth + x) & (RDRAM_SIZE - 1)] = tmemByte(r, a);
+		uint8_t v = tmemByte(r, a);
+		// Through a palette it is the entry's high byte. The alpha compare tests the byte itself.
+		if ((r->otherModes >> 47) & 1) {
+			v = tmemByte(r, 0x800 + v * 8);
+		}
+		if (!(r->otherModes & 1) || v >= r->blend.a) {
+			n->rdram[(r->colorAddr + y * r->colorWidth + x) & (RDRAM_SIZE - 1)] = v;
+		}
 		return;
 	}
 	writePixel(n, r, x, y, c);
@@ -1457,6 +1557,8 @@ static void textureRect(struct N64* n, struct RDP* r, uint64_t w0, uint64_t w1, 
 		}
 	}
 	bool doLod = cycleType < 2 && (((r->otherModes >> 48) & 1) || lodFracUsed(r));
+	bool const next = nextTexelUsed(r);
+	r->nextOn = next;
 	for (int y = lastOnly ? y1 : y0; y <= y1; ++y) {
 		if (!lastOnly && !ownsRow(r, y)) {
 			continue;
@@ -1474,6 +1576,10 @@ static void textureRect(struct N64* n, struct RDP* r, uint64_t w0, uint64_t w1, 
 				p->lodFrac = levelOfDetail(r, tile, s, t, sx, tx, sy, ty, &t1, &t2);
 			}
 			textures(r, p, t1, t2, s, t, cycleType);
+			if (__builtin_expect(next, 0)) {
+				int const nextS = flip ? s : ((s0 << 5) + (dx + 1) * dsdx) >> 5, nextT = flip ? ((t0 << 5) + (dx + 1) * dtdy) >> 5 : t;
+				nextTexture(r, p, t1, nextS, nextT, cycleType);
+			}
 			if (cycleType == 2) {
 				if ((r->otherModes & 1) && p->tex0.a == 0) {
 					continue;
@@ -1843,6 +1949,8 @@ static inline __attribute__((always_inline)) void triangleAs(struct N64* n, stru
 	r->maxLevel = (w[0] >> 51) & 7;
 	r->dzpix = triangleDz(w, op);
 	bool doLod = tex && (((r->otherModes >> 48) & 1) || lodFracUsed(r));
+	bool const next = tex && nextTexelUsed(r);
+	r->nextOn = next;
 	bool persp = (r->otherModes >> 51) & 1;
 	int32_t dir = e.flip ? 1 : -1;
 	int first, end;
@@ -1929,6 +2037,11 @@ static inline __attribute__((always_inline)) void triangleAs(struct N64* n, stru
 					p->lodFrac = levelOfDetail(r, tile, s, t, sx, tx, sy, ty, &t1, &t2);
 				}
 				textures(r, p, t1, t2, s, t, cycleType);
+				if (__builtin_expect(next, 0)) {
+					int sx, tx;
+					texCoords(stwX[0], stwX[1], stwX[2], persp, &sx, &tx);
+					nextTexture(r, p, t1, sx, tx, cycleType);
+				}
 			}
 			if (lastOnly) {
 				p->x = x, p->y = y;
@@ -2193,17 +2306,16 @@ static void loadTlut(struct N64* n, struct RDP* r, uint64_t w) {
 	int const vs = r->texSize, ts = t->size;
 	int const sl = ((w >> 44) & 0xFFF) >> 2, tl = ((w >> 32) & 0xFFF) >> 2, sh = ((w >> 12) & 0xFFF) >> 2;
 	int const width = (sh - sl + 1) & 0xFFF;
-	if (vs == 0 || ts == 3 || !width) {
+	if (vs == 0 || !width) {
 		return;
 	}
-	int const texels = vs == 1 ? (width + 7) & ~7 : vs == 2 ? width : (width + 1) & ~1;
 	// From row tl of the image, as a tile load reads (a 1997 first-person spy shooter's faces).
 	uint32_t const base = r->texAddr + ((uint32_t) (r->texWidth * tl + sl) << (vs - 1));
 	uint32_t const offset = (t->tmem * 8 & 0xFFF) >> 1;
 	// A 16-bit image through a 4-bit tile from an even address: each texel's two bytes in four
 	// halfwords in turn, as the loop below puts them.
-	if (vs - ts == 2 && !(base & 1) && !r->tmemSource) {
-		for (int texel = 0; texel < texels && texel < 0x200; ++texel) {
+	if (vs == 2 && ts == 0 && !(base & 1) && !r->tmemSource) {
+		for (int texel = 0; texel < width && texel < 0x200; ++texel) {
 			uint32_t const from = base + ((uint32_t) texel << 1);
 			uint8_t const hi = n->rdram[from & (RDRAM_SIZE - 1)], lo = n->rdram[(from + 1) & (RDRAM_SIZE - 1)];
 			for (uint32_t q = 0; q < 4; ++q) {
@@ -2213,38 +2325,24 @@ static void loadTlut(struct N64* n, struct RDP* r, uint64_t w) {
 		}
 		return;
 	}
-	for (int at = 0; at < 0x800; ++at) {
-		int texel;
-		if (vs - ts == 2) {
-			texel = (at >> 2) << (vs - 2);
-		} else if (vs - ts == 1) {
-			if (at & 4) {
-				continue;
-			}
-			texel = (at & ~7) >> (ts + (vs == 2 ? 2 : 0));
-		} else if (vs == ts) {
-			if (at & 0xC) {
-				continue;
-			}
-			texel = (at & ~3) >> (ts + (vs == 2 ? 2 : 0));
-		} else if (vs - ts == -1) {
-			if (at & 0x1C) {
-				continue;
-			}
-			texel = (at >> ts) & ~7;
-		} else {
-			// A 4-bit tile from a 32-bit image: the texels in turn, mirrored.
-			texel = (at >> 2) * 4;
-			texel += texel + 2 < texels ? 2 : 0;
-		}
-		if (texel >= texels) {
+	// One texel of a 16-bit image a step, or eight bytes of another, whose first halfword counts. It
+	// fills four halfwords, further apart the wider the tile's texels are; a 32-bit tile's are split
+	// between TMEM's halves. (From Accu64's LoadTLUT tests, hardware.)
+	int const texels = vs == 1 ? 8 : vs == 2 ? 1 : 2, stride = 64 >> vs;
+	int const steps = (width + sl % texels + texels - 1) / texels;
+	for (int i = 0; i < steps; ++i) {
+		uint32_t const from = base + (uint32_t) i * (vs == 2 ? 2 : 8);
+		uint32_t const at = offset + ((uint32_t) (i * stride) >> (ts < 2 ? 2 - ts : 0));
+		if ((at & ~3u) - (offset & ~3u) >= 0x800) {
 			break;
 		}
-		uint32_t from = base + ((uint32_t) texel << (vs - 1));
-		from += 2 * (from & 1) * (uint32_t) (at & 3);
-		uint32_t const to = ((offset + (uint32_t) at) & 0x7FF) * 2;
-		tmemPut(n, r, to, from & (RDRAM_SIZE - 1));
-		tmemPut(n, r, to + 1, (from + 1) & (RDRAM_SIZE - 1));
+		for (uint32_t q = 0; q < 4; ++q) {
+			uint32_t const to = (ts == 3 ? ((at & 0x3FE) + (q >> 1)) | (q & 1) << 10 : ((at & 0x7FC) + q)) * 2;
+			// (from an odd address each halfword is the next)
+			uint32_t const byte = from + (from & 1 ? q * 2 : 0);
+			tmemPut(n, r, to, byte & (RDRAM_SIZE - 1));
+			tmemPut(n, r, to + 1, (byte + 1) & (RDRAM_SIZE - 1));
+		}
 	}
 }
 
@@ -2476,6 +2574,7 @@ static __attribute__((noinline, cold)) void lateEnv(struct N64* n, struct RDP* r
 			struct Pixel* p = &r->pix;
 			*p = (struct Pixel) { .cvg = 8, .cvbit = true };
 			p->z = r->primZ;
+			r->nextOn = false;
 			shadePixel(n, r, x, y, p, r->cycleType, NULL);
 		}
 	}
@@ -2509,6 +2608,14 @@ static void execute(struct N64* n, struct RDP* r, const uint64_t* w, int op) {
 	case 0x24:
 	case 0x25:
 		textureRect(n, r, w[0], w[1], op == 0x25, false);
+		break;
+	case 0x2A:
+		r->keyGB = c;
+		setKey(r);
+		break;
+	case 0x2B:
+		r->keyR = (uint32_t) c;
+		setKey(r);
 		break;
 	case 0x2C:
 		r->k4 = (c >> 9) & 0x1FF;
@@ -2579,6 +2686,7 @@ static void execute(struct N64* n, struct RDP* r, const uint64_t* w, int op) {
 					struct Pixel* p = &r->pix;
 					*p = (struct Pixel) { .cvg = 8, .cvbit = true };
 					p->z = r->primZ;
+					r->nextOn = false;
 					shadePixel(n, r, x, y, p, r->cycleType, NULL);
 				}
 			}
@@ -3071,7 +3179,7 @@ static void submit(struct N64* n, struct RDP* r, const uint64_t* w, int op, int 
 #include "small_rdp.comp.h"
 
 enum {
-	GPU_PRIM_SIZE = 26, GPU_TRI_SIZE = 35, GPU_TILE_FIELDS = 15, GPU_STATE_SIZE = 19 + 8 * GPU_TILE_FIELDS + 4,
+	GPU_PRIM_SIZE = 26, GPU_TRI_SIZE = 35, GPU_TILE_FIELDS = 15, GPU_STATE_SIZE = 19 + 8 * GPU_TILE_FIELDS + 7,
 	GPU_TILES = 64, GPU_PRIMS_MAX = 4000, GPU_LAST_SIZE = 1 << 20, GPU_BATCHES_MAX = 4096,
 	// Tiles times primitives in one dispatch: a long dispatch trips the kernel's GPU hang check.
 	GPU_ENTRIES_MAX = 1024,
@@ -3100,7 +3208,7 @@ struct GpuHi {
 enum {
 	F_TRI = 1 << 0, F_TEXRECT = 1 << 1, F_FILL = 1 << 2, F_RECT = 1 << 3, F_SHADE = 1 << 4, F_ZTRI = 1 << 5, F_TEX = 1 << 6,
 	F_LOD = 1 << 7, F_PERSP = 1 << 8, F_TWO = 1 << 9, F_COPY = 1 << 10, F_BILERP = 1 << 11, F_CONV = 1 << 12, F_ZBUF = 1 << 13,
-	F_TLUT = 1 << 14, F_T4 = 1 << 15, F_T8 = 1 << 16, F_T16 = 1 << 17, F_YUV = 1 << 18, F_T32 = 1 << 19, F_FLAGS = 20,
+	F_TLUT = 1 << 14, F_T4 = 1 << 15, F_T8 = 1 << 16, F_T16 = 1 << 17, F_YUV = 1 << 18, F_T32 = 1 << 19, F_KEY = 1 << 20, F_NEXT = 1 << 21, F_FLAGS = 22,
 };
 
 struct Gpu {
@@ -3188,8 +3296,89 @@ static GfxBuffer* storage(GfxDevice* d, size_t size) {
 
 static void gpuDestroy(struct Gpu* g);
 
+// Whether the GPU RDP was refused here for drawing wrong (gpuDrawsRight).
+static bool gpuWrong;
+
+bool rdpGpuWrong(void) {
+	return gpuWrong;
+}
+
+// Whether the GPU RDP draws smoothed 16-color rectangles as the CPU does, on Adreno (true elsewhere,
+// untried). Mesa 26.2.4's compiler leaves out waits this shader needs on an Adreno 740, and text comes out
+// with wrong pixels, on Vulkan and GL; its IR3_SHADER_DEBUG=fullnop puts them right. An Adreno 650 draws
+// them right. Trying it finds the drivers that do it, and lets a mended one through. N64_RDP_GPU_CHECK=0
+// skips it.
+static bool gpuDrawsRight(GfxDevice* d) {
+	enum { IMAGE = 0x200000, TEXELS = 0x100000, WIDTH = 320, ROWS = 200, RECTS = 16, BYTES = WIDTH * ROWS * 2 };
+	const char* check = getenv("N64_RDP_GPU_CHECK");
+	const char* name = gfxCaps(d)->renderer;
+	if ((!strstr(name, "Adreno") && strncmp(name, "FD", 2)) || (check && !strcmp(check, "0"))) {
+		return true;
+	}
+	struct N64* with[2] = { n64Create(), n64Create() };
+	bool right = true;
+	if (with[0] && with[1]) {
+		uint64_t commands[20 + RECTS * 2];
+		int count = 0;
+		commands[count++] = 0x3Full << 56 | 2ull << 51 | (uint64_t) (WIDTH - 1) << 32 | IMAGE;
+		commands[count++] = 0x3Eull << 56 | 0x3C0000;
+		commands[count++] = 0x2Dull << 56 | (uint64_t) (WIDTH * 4) << 12 | ROWS * 4;
+		commands[count++] = 0x2Full << 56;
+		// 32 rows of 32 texels, loaded as 16 bytes a row, then used as I4.
+		commands[count++] = 0x3Dull << 56 | 4ull << 53 | 1ull << 51 | 15ull << 32 | TEXELS;
+		commands[count++] = 0x35ull << 56 | 4ull << 53 | 1ull << 51 | 2ull << 41 | 7ull << 24;
+		commands[count++] = 0x34ull << 56 | 7ull << 24 | 60ull << 12 | 124;
+		commands[count++] = 0x27ull << 56;
+		commands[count++] = 0x35ull << 56 | 4ull << 53 | 2ull << 41 | 5 << 14 | 5 << 4;
+		commands[count++] = 0x32ull << 56 | 124ull << 12 | 124;
+		// One cycle, smoothed, over the picture by the texel's alpha; the texel between the two colors.
+		commands[count++] = 0x2Full << 56 | 1ull << 45 | 3ull << 42 | 0xFull << 36 | 0x00504240;
+		commands[count++] = 0x3Cull << 56 | 0x309661ull << 32 | 0x552EFF7Full;
+		commands[count++] = 0x3Aull << 56 | 0xE0A040FFull;
+		commands[count++] = 0x3Bull << 56 | 0x203060C0ull;
+		for (int i = 0; i < RECTS; ++i) {
+			uint32_t const x = 4 + (uint32_t) (i % 4) * 78, y = 4 + (uint32_t) (i / 4) * 48, step = 300 + (uint32_t) i * 61;
+			commands[count++] = 0x24ull << 56 | (uint64_t) ((x + 70) * 4) << 44 | (uint64_t) ((y + 42) * 4) << 32 | x * 4 << 12 | y * 4;
+			commands[count++] = (uint64_t) (i * 5) << 48 | (uint64_t) (i * 3) << 32 | step << 16 | step;
+		}
+		commands[count++] = 0x29ull << 56;
+		with[0]->gpuDevice = d, with[0]->rdpGpu = true;
+		for (int k = 0; k < 2; ++k) {
+			struct N64* const n = with[k];
+			uint32_t x = 1;
+			for (uint32_t i = 0; i < 512; ++i) {
+				x = x * 1664525u + 1013904223u;
+				n->rdram[TEXELS + i] = (uint8_t) (x >> 24);
+			}
+			for (uint32_t i = 0; i < BYTES; ++i) {
+				n->rdram[IMAGE + i] = (uint8_t) (i * 37 >> 3);
+			}
+			rdpCommands(n, commands, (size_t) count);
+			rdpWaitRead(n, IMAGE, BYTES);
+		}
+		// One that couldn't start draws on the CPU, and says why itself.
+		right = !memcmp(&with[0]->rdram[IMAGE], &with[1]->rdram[IMAGE], BYTES);
+	}
+	n64Destroy(with[0]);
+	n64Destroy(with[1]);
+	return right;
+}
+
 static struct Gpu* gpuCreate(struct N64* n) {
 	GfxDevice* d = n64GpuDevice(n);
+	// The machines that try it have no host.
+	if (d && n->glrHost.make) {
+		static char tried[sizeof(((struct GfxCaps*) 0)->renderer)];
+		if (strcmp(tried, gfxCaps(d)->renderer)) {
+			snprintf(tried, sizeof(tried), "%s", gfxCaps(d)->renderer);
+			gpuWrong = !gpuDrawsRight(d);
+			n64GpuDevice(n);
+		}
+		if (gpuWrong) {
+			fprintf(stderr, "GPU RDP unavailable (this graphics driver draws it wrong), drawing on the CPU\n");
+			return NULL;
+		}
+	}
 	struct Gpu* g = d ? calloc(1, sizeof(*g)) : NULL;
 	if (!g) {
 		fprintf(stderr, "GPU RDP unavailable (no GPU device), drawing on the CPU\n");
@@ -3412,6 +3601,7 @@ static int gpuFeatures(struct RDP* r, int op, int tile) {
 	if (tex) {
 		f |= F_TEX | (((m >> 48) & 1) || lodFracUsed(r) ? F_LOD : 0) | ((m >> 45) & 1 ? F_BILERP : 0) | ((m >> 47) & 1 ? F_TLUT : 0);
 		f |= !((m >> 43) & 1) || !((m >> 42) & 1) || ((m >> 41) & 1) ? F_CONV : 0;
+		f |= nextTexelUsed(r) ? F_NEXT : 0;
 		// The texel sizes its tiles have (all of them with mipmaps): the shader decodes only those,
 		// as one with every size runs slowly on phones' GPUs.
 		for (int k = 0; k < 8; ++k) {
@@ -3422,6 +3612,10 @@ static int gpuFeatures(struct RDP* r, int op, int tile) {
 		}
 	}
 	f |= r->cycleType == 1 ? F_TWO : 0;
+	// (keying, or its centre or scale as a combiner input)
+	uint64_t const c = r->combine;
+	bool const keyInput = ((c >> 28) & 15) == 6 || ((c >> 24) & 15) == 6 || ((c >> 47) & 31) == 6 || ((c >> 32) & 31) == 6;
+	f |= ((m >> 40) & 1) || keyInput ? F_KEY : 0;
 	f |= r->zAddr && (((m >> 4) & 1) || ((m >> 5) & 1)) ? F_ZBUF : 0;
 	return f;
 }
@@ -3481,6 +3675,7 @@ static int gpuState(struct Gpu* g, struct RDP* r) {
 		}
 		int32_t* k = s + 19 + 8 * GPU_TILE_FIELDS;
 		k[0] = r->k0, k[1] = r->k1, k[2] = r->k2, k[3] = r->k3;
+		k[4] = (int32_t) (uint32_t) (r->keyGB >> 32), k[5] = (int32_t) (uint32_t) r->keyGB, k[6] = (int32_t) r->keyR;
 		++g->stateCount;
 		g->stateDirty = false;
 	}
@@ -4683,6 +4878,11 @@ void rdpStateLoad(struct N64* n, const struct RDP* saved, bool keepGl) {
 		n->rdp->tmemSource = NULL;
 		n->rdp->renderers = NULL;
 		n->rdp->gpu = NULL;
+		uint32_t key[3];
+		memcpy(key, n->rdp->stage[0].alpha, sizeof(key));
+		n->rdp->keyGB = (uint64_t) key[0] << 32 | key[1], n->rdp->keyR = key[2];
+		setKey(n->rdp);
+		n->rdp->nextOn = false;
 		// The combiner's inputs point into the RDP's own fields.
 		setupCombiner(n->rdp);
 	}

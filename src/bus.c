@@ -8,8 +8,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-static inline uint32_t* reg(uint32_t* regs, uint32_t addr, int count) {
-	unsigned i = (addr & 0xFFFFF) >> 2;
+// A register of a block that repeats every size bytes through its megabyte.
+static inline uint32_t* reg(uint32_t* regs, uint32_t addr, uint32_t size, int count) {
+	unsigned i = (addr & (size - 1)) >> 2;
 	return i < (unsigned) count ? &regs[i] : NULL;
 }
 
@@ -472,6 +473,21 @@ static inline bool rspShared(const struct N64* n, uint32_t addr) {
 	return addr >= 0x04000000 && addr < (n->rspThread ? 0x04300000u : 0x04400000u);
 }
 
+// RI_REFRESH: the RI refreshes the RDRAM once a scanline while bit 17 is set, the other bank (bit 16)
+// each time (Accu64, from hardware). riReg[4] keeps the bank as of cycle 0, so that the clock gives
+// it now; a write of the register or of the line's length starts from the bank as it stands.
+enum { RI_REFRESH_BANK = 1u << 16, RI_REFRESH_ON = 1u << 17 };
+
+static uint32_t riBankTurns(const struct N64* n) {
+	static const uint32_t viClock[3] = { 49656530, 48681812, 48628316 };
+	uint32_t const line = (n->vi.reg[7] & 0xFFF ? n->vi.reg[7] & 0xFFF : 3093) + 1;
+	if (!(n->riReg[4] & RI_REFRESH_ON)) {
+		return 0;
+	}
+	uint64_t const cycles = hwCycles(n, CPU_HZ) * line / viClock[n->tvType < 3 ? n->tvType : 1];
+	return n->cycles / cycles & 1 ? RI_REFRESH_BANK : 0;
+}
+
 uint32_t busRead32(struct N64* n, uint32_t addr) {
 	addr &= 0x1FFFFFFF;
 	if (addr >= 0x05000000 && addr < 0x06400000) {
@@ -505,6 +521,7 @@ uint32_t busRead32(struct N64* n, uint32_t addr) {
 		// A write to cartridge space stays on the bus while the PI writes it: a read then returns it.
 		if (n->pi.romLatched && n->cycles < n->pi.romLatchUntil) {
 			n->pi.romLatched = false;
+			n->pi.status |= n->compat ? 0 : PI_ERROR;
 			return n->pi.romLatch;
 		}
 		if (n->isViewer && addr >= 0x13FF0000 && addr < 0x14000000) {
@@ -528,6 +545,11 @@ uint32_t busRead32(struct N64* n, uint32_t addr) {
 		return off + 4 <= n->romSize ? be32(&n->rom[off]) : 0;
 	}
 	if (addr >= 0x1FC007C0 && addr < 0x1FC00800) {
+		// (a read waits for the CPU's own write before it)
+		if (n->cycles < n->si.ioUntil) {
+			n->cpu.stall += n->si.ioUntil - n->cycles;
+			n->si.ioUntil = 0;
+		}
 		return be32(&n->pifRam[addr & 0x3C]);
 	}
 	switch (addr >> 20) {
@@ -610,10 +632,10 @@ uint32_t busRead32(struct N64* n, uint32_t addr) {
 		}
 		return 0;
 	case 0x044: {
-		if ((addr & 0xFF) == 0x10) {
+		if ((addr & 0x3F) == 0x10) {
 			return viCurrent(n);
 		}
-		uint32_t* r = reg(n->vi.reg, addr, 14);
+		uint32_t* r = reg(n->vi.reg, addr, 0x40, 14);
 		return r ? *r : 0;
 	}
 	case 0x045:
@@ -645,7 +667,7 @@ uint32_t busRead32(struct N64* n, uint32_t addr) {
 			return 0;
 		}
 	case 0x047: {
-		uint32_t* r = reg(n->riReg, addr, 8);
+		uint32_t* r = reg(n->riReg, addr, 0x20, 8);
 		// The RI comes up initialised (pifBoot), so the boot code skips the RDRAM set-up it does
 		// after a power-on: device numbering and current calibration of each chip. That takes
 		// about 97 ms (the 6102 boot code's in ares, which runs it); it's spent here, at the boot
@@ -654,6 +676,11 @@ uint32_t busRead32(struct N64* n, uint32_t addr) {
 		if ((addr & 0x1F) == 0x0C && n->coldBoot) {
 			n->coldBoot = false;
 			n->cpu.stall += RDRAM_INIT_CYCLES;
+		}
+		if ((addr & 0x1F) == 0x10) {
+			// It changes with the clock alone: a loop polling it isn't idle.
+			n->idle.fatal = true;
+			return n->riReg[4] ^ riBankTurns(n);
 		}
 		return r ? *r : 0;
 	}
@@ -695,6 +722,10 @@ void busWrite32(struct N64* n, uint32_t addr, uint32_t v) {
 		return;
 	}
 	if (addr >= 0x1FC007C0 && addr < 0x1FC00800) {
+		// While one write is on its way, others are lost (Accu64, from hardware).
+		if (n->cycles < n->si.ioUntil) {
+			return;
+		}
 		put32(&n->pifRam[addr & 0x3C], v);
 		n->si.ioUntil = n->cycles + (n->compat ? 0 : 2158 * 3 / 2);
 		return;
@@ -756,7 +787,7 @@ void busWrite32(struct N64* n, uint32_t addr, uint32_t v) {
 				}
 			}
 			// While frozen the RDP takes no commands; it carries on with them when thawed.
-			if ((v & 0xC) == 4) {
+			if ((v & 0xC) == 4 && n->dp.current < n->dp.end) {
 				rdpKick(n);
 			}
 			if (v & 0x40) {
@@ -824,12 +855,16 @@ void busWrite32(struct N64* n, uint32_t addr, uint32_t v) {
 		}
 		return;
 	case 0x044: {
-		if ((addr & 0xFF) == 0x10) {
+		if ((addr & 0x3F) == 0x10) {
 			n64Interrupt(n, MI_VI, false);
 			return;
 		}
-		uint32_t* r = reg(n->vi.reg, addr, 14);
-		if (r) {
+		uint32_t* r = reg(n->vi.reg, addr, 0x40, 14);
+		if (r == &n->vi.reg[7]) {
+			uint32_t const bank = riBankTurns(n);
+			*r = v;
+			n->riReg[4] ^= bank ^ riBankTurns(n);
+		} else if (r) {
 			*r = v;
 		}
 		if ((addr & 0xFF) == 0x24 && (v & 0x3FF) > ((v >> 16) & 0x3FF)) {
@@ -904,9 +939,12 @@ void busWrite32(struct N64* n, uint32_t addr, uint32_t v) {
 		}
 		return;
 	case 0x047: {
-		uint32_t* r = reg(n->riReg, addr, 8);
+		uint32_t* r = reg(n->riReg, addr, 0x20, 8);
 		if (r) {
 			*r = v;
+		}
+		if (r == &n->riReg[4]) {
+			*r ^= riBankTurns(n);
 		}
 		return;
 	}
@@ -940,12 +978,13 @@ void busWrite32(struct N64* n, uint32_t addr, uint32_t v) {
 			fwrite(n->isViewer + 0x20, 1, v < 0x10000 - 0x20 ? v : 0x10000 - 0x20, stdout);
 			fflush(stdout);
 		}
-	} else if (addr >= 0x10000000 && addr < 0x1FC00000) {
+	} else if ((addr >= 0x10000000 && addr < 0x1FC00000) || addr >= 0x1FD00000) {
 		// While one write is on the bus, others are lost.
 		if (n->pi.romLatched && n->cycles < n->pi.romLatchUntil) {
+			n->pi.status |= n->compat ? 0 : PI_ERROR;
 			return;
 		}
-		if (n->cheat.flash) {
+		if (n->cheat.flash && addr < 0x1FC00000) {
 			cheatCartWrite16(n, addr & ~3u, (uint16_t) (v >> 16));
 			cheatCartWrite16(n, (addr & ~3u) + 2, (uint16_t) v);
 		}

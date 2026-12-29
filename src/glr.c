@@ -139,6 +139,8 @@ struct DrawState {
 	float blendConstant;
 	// The scissor's left and right for the coverage (DrawUniforms.cover).
 	int32_t cover[2];
+	// Chroma keying (DrawUniforms.key), zero where nothing reads it
+	float key[3][4];
 };
 
 // draw.frag's uniforms (its Draw block, std140). Each level's tile addressing takes three entries in tile
@@ -154,11 +156,15 @@ struct DrawUniforms {
 	// The scissor's left and right edges for the coverage (CVG_MASK), in eighths of the RDP's pixels
 	// times 4096 times the scale, the same units as draw.frag's samples.
 	int32_t cover[4];
+	// Chroma keying's center and scale over 255, and its width
+	float key[3][4];
 };
 
 enum { DEPTH_BACK_OFF, DEPTH_BACK_FAST, DEPTH_BACK_EXACT };
 
 struct Glr {
+	// N64_GL_READBACK=0, for tests: the GPU draws the images readBack leaves to the RDP too.
+	bool gpuOnly;
 	// The device the host gave us, and the host itself.
 	GfxDevice* device;
 	struct GfxHost host;
@@ -425,6 +431,8 @@ enum {
 	MODE_CYCLE = 3, MODE_ALPHA_COMPARE = 4, MODE_TEXTURED = 8, MODE_SHADED = 16, MODE_DITHER = 32, MODE_BAYER = 64, MODE_IMAGE16 = 128, MODE_BLEND = 1 << 24, MODE_PRIM_DEPTH = 1 << 25,
 	MODE_CVG_ALPHA = 1 << 26, MODE_ALPHA_CVG = 1 << 27, MODE_BLEND_COLOR = 1 << 28, MODE_BLEND_MEMORY_FIRST = 1 << 29, MODE_BLEND_CONSTANT = 1 << 30,
 	MODE_NOISE = 1u << 31,
+	// In the level of detail's word (draw.frag's LOD)
+	LOD_KEY = 1 << 16, LOD_NEXT = 1 << 17, LOD_MID = 1 << 18,
 };
 
 // The coverage model's modes, from bit 4 of ProgramKey.flags and of draw.frag's FLAGS. CVG_ON turns it on
@@ -650,7 +658,7 @@ enum { READ_BACK_ROWS = 8 };
 
 // A color image the CPU reads back what the GPU drew in, drawn into no further than its first rows.
 static bool readBack(struct Glr* g, const struct RDP* r) {
-	if ((r->scissorY1 + 3) >> 2 > READ_BACK_ROWS) {
+	if (g->gpuOnly || (r->scissorY1 + 3) >> 2 > READ_BACK_ROWS) {
 		return false;
 	}
 	for (int i = 0; i < TARGETS; ++i) {
@@ -1215,6 +1223,7 @@ static void flushBatch(struct N64* n, struct Glr* g) {
 	u->primLod = s->primLod, u->primDepth = s->primDepth;
 	u->persp = s->persp, u->scale = k;
 	u->cover[0] = s->cover[0], u->cover[1] = s->cover[1];
+	memcpy(u->key, s->key, sizeof u->key);
 	for (int l = 0; l < LEVELS; ++l) {
 		if (s->texture[l]) {
 			memcpy(u->tile[3 * l], s->tile[l], sizeof s->tile[l]);
@@ -1432,6 +1441,17 @@ static bool drawState(struct N64* n, struct Glr* g, struct RDP* r, bool textured
 	                   ? 1 | (lodTiles ? 2 : 0) | (uint32_t) ((m >> 49) & 1) << 2 | (uint32_t) ((m >> 50) & 1) << 3 | (uint32_t) r->maxLevel << 4 |
 	                         (uint32_t) (r->minLevel & 31) << 8
 	                   : 0;
+	if (cycleType < 2) {
+		// Chroma keying, the next pixel's texel and mid-texel sampling, for draws that use them.
+		bool const keyed = (m >> 40) & 1;
+		lod |= (keyed ? LOD_KEY : 0) | (textured && rdpNextTexelUsed(r) ? LOD_NEXT : 0) | (textured && ((m >> 44) & 3) == 3 ? LOD_MID : 0);
+		bool const twice = cycleType == 1;
+		if (keyed || ((cmb >> 24) & 15) == 6 || ((cmb >> 32) & 31) == 6 || (twice && (((cmb >> 28) & 15) == 6 || ((cmb >> 47) & 31) == 6))) {
+			for (int i = 0; i < 3; ++i) {
+				s.key[0][i] = r->keyCenter[i] / 255.0f, s.key[1][i] = r->keyScale[i] / 255.0f, s.key[2][i] = r->keyWidth[i];
+			}
+		}
+	}
 	// The alpha dither applies when the shader blends and alpha isn't the coverage, or with the coverage
 	// model when a blender cycle takes the shade's alpha, which it dithers too.
 	bool const shadeAlpha = last[1] == 2 || (cycleType == 1 && first[1] == 2);
@@ -1452,7 +1472,7 @@ static bool drawState(struct N64* n, struct Glr* g, struct RDP* r, bool textured
 			s.texture[k] = texture(n, g, r, index, !filter, &w, &h);
 			const struct Tile* t = &r->tile[index];
 			bool bilinear = filter && ((r->otherModes >> 45) & 1) && cycleType < 2;
-			int params[12] = { t->shiftS, t->shiftT, t->sl, t->tl, t->sh, t->th, t->cmS, t->cmT, t->maskS, t->maskT, bilinear,
+			int params[12] = { t->shiftS, t->shiftT, t->sl, t->tl, t->sh, t->th, t->cmS, t->cmT, t->maskS > 10 ? 10 : t->maskS, t->maskT > 10 ? 10 : t->maskT, bilinear,
 			                   g->fle && s.texture[k] && gpuSamples(t, s.texture[k]) };
 			memcpy(s.tile[k], params, sizeof(params));
 		}
@@ -2340,6 +2360,8 @@ static void draw(struct N64* n, struct RDP* r, const uint64_t* w, int op) {
 	// no steps for rectangles and when the primitive's depth is chosen.
 	g->dz = r->zPrim ? r->primDz : g->lastDz;
 	bool const isTriangle = op >= 0x08 && op <= 0x0F, shaded = isTriangle && g->shadeWords && ((op & 4) || rdpShadeUsed(r));
+	// Rows drawn from right to left (draw.frag's rowStep)
+	g->dz |= isTriangle && !((c >> 55) & 1) ? 0x10000 : 0;
 	if (isTriangle && (shaded || !r->zPrim)) {
 		uint32_t const top = rdpTriangleSteps(w, op, g->depthAt, shaded ? g->shadeAt : NULL);
 		g->shadeTop = shaded ? top : g->shadeTop;
@@ -3004,6 +3026,8 @@ struct Glr* glrCreate(struct N64* n) {
 	GfxDevice* d = g->device;
 	const struct GfxCaps* caps = gfxCaps(d);
 	g->vulkan = strstr(caps->renderer, "(Vulkan") != NULL;
+	const char* readBackSetting = settingOf(n, "N64_GL_READBACK");
+	g->gpuOnly = readBackSetting && strcmp(readBackSetting, "0") == 0;
 	const char* scale = settingOf(n, "N64_GL_SCALE");
 	g->scale = scale && *scale >= '1' && *scale <= '8' ? *scale - '0' : 1;
 	// No larger than the GPU's images can be.

@@ -905,17 +905,14 @@ static bool emitInline(struct Jit* j, uint32_t op, uint64_t pc, enum Kind* kind)
 			return true;
 		case 0x1A: case 0x1B:
 			// The quotient and remainder, sign-extended; a divisor of 0 goes to the interpreter. DIV
-			// takes the dividend's low word, and the divisor as 64 bits when its bits 63 and 31 agree
-			// (as the interpreter), else its low word.
+			// takes the dividend's low word; a divisor that isn't a 32-bit one sign-extended also goes there.
 			if ((op & 0x3F) == 0x1A) {
 				xLoad(e, 4, RAX, gpr(rs));
 				xMovsxd(e, RAX, R(RAX));
 				xLoad(e, 8, RCX, gpr(rt));
 				xMovsxd(e, RDX, R(RCX));
-				xMovRR(e, 8, RSI, RCX);
-				xShiftI(e, X_SHL, 8, R(RSI), 32);
-				xAluRR(e, X_XOR, 8, R(RSI), RCX);
-				xCmov(e, CC_S, 8, RCX, R(RDX));
+				xAluRR(e, X_CMP, 8, R(RCX), RDX);
+				slowIf(j, CC_NE);
 				xTest(e, 8, R(RCX), RCX);
 				slowIf(j, CC_E);
 				xMovRR(e, 8, RDX, RAX);

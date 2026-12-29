@@ -24,7 +24,7 @@ enum {
 	CP0_INDEX = 0, CP0_RANDOM = 1, CP0_ENTRYLO0 = 2, CP0_ENTRYLO1 = 3, CP0_CONTEXT = 4,
 	CP0_PAGEMASK = 5, CP0_WIRED = 6, CP0_BADVADDR = 8, CP0_COUNT = 9, CP0_ENTRYHI = 10,
 	CP0_COMPARE = 11, CP0_STATUS = 12, CP0_CAUSE = 13, CP0_EPC = 14, CP0_PRID = 15,
-	CP0_CONFIG = 16, CP0_LLADDR = 17, CP0_XCONTEXT = 20, CP0_TAGLO = 28, CP0_TAGHI = 29,
+	CP0_CONFIG = 16, CP0_LLADDR = 17, CP0_WATCHLO = 18, CP0_WATCHHI = 19, CP0_XCONTEXT = 20, CP0_TAGLO = 28, CP0_TAGHI = 29,
 	CP0_ERROREPC = 30,
 	// Every write to a COP0 register is latched; the unused registers read the latch. It's kept in
 	// unused register 7's place.
@@ -35,7 +35,12 @@ enum {
 enum {
 	EXC_INT = 0, EXC_MOD = 1, EXC_TLBL = 2, EXC_TLBS = 3, EXC_ADEL = 4, EXC_ADES = 5,
 	EXC_SYS = 8, EXC_BP = 9, EXC_RI = 10, EXC_CPU = 11, EXC_OV = 12, EXC_TR = 13, EXC_FPE = 15,
+	EXC_WATCH = 23,
 };
+
+// WatchLo: which accesses to the eight bytes it names raise an exception. Its bit 2 doesn't exist;
+// here it keeps an exception that waits for Status.EXL and ERL to clear, and reads as 0.
+enum { WATCH_W = 1, WATCH_R = 2, WATCH_PENDING = 4 };
 
 struct TLBEntry {
 	uint64_t entryHi;
@@ -139,6 +144,8 @@ struct RSP {
 	uint64_t lastStart;
 	bool lastAlone;
 	bool inDelay;
+	// A BREAK right behind a write to SP_STATUS still sees the interrupt enable from before it: 1 off, 2 on.
+	uint8_t breakIrq;
 };
 
 // DP_STATUS's pipe busy and start gclk: set when the RDP is given commands, until a full sync (ares);
@@ -205,6 +212,9 @@ struct AI {
 	bool carry;
 	uint64_t startedAt, endsAt;
 };
+
+// PI_STATUS: a cartridge access came while a write was still on the bus.
+enum { PI_ERROR = 4 };
 
 struct PI {
 	uint32_t dramAddr, cartAddr, status;
@@ -619,6 +629,7 @@ void n64Poke(struct N64*, uint32_t vaddr, int size, uint32_t value);
 struct Cheat {
 	uint32_t* words;
 	size_t count;
+	uint32_t top;  // where the highest memory its codes read or write ends, of the 8 MiB there can be
 };
 struct Cheats {
 	struct Cheat* list;
@@ -627,6 +638,8 @@ struct Cheats {
 void cheatsClear(struct Cheats*);
 void cheatsSet(struct Cheats*, unsigned index, bool enabled, const char* code);
 void cheatsApply(struct N64*, const struct Cheats*);
+// Whether one that's on uses the Expansion Pak's memory.
+bool cheatsNeedPak(const struct Cheats*);
 bool n64PictureStart(struct N64*, int* width, int* height);
 // The last picture's scale: the GPU RDP's high-resolution one (N64_GPU_SCALE), else 1.
 int n64PictureScale(struct N64*);
@@ -713,6 +726,18 @@ const uint8_t* rspElementMask(uint32_t op);
 void rspVectorLoad(struct N64*, uint32_t op);
 void rspVectorStore(struct N64*, uint32_t op);
 void rspCop0(struct N64*, uint32_t op);
+// The RSP decodes some instructions loosely (Accu64, from hardware). A move to COP0: COP1's opcode does
+// the same, as do rs 5, 12 and 13 and any low bits. A store: the opcode's low two bits give its size,
+// 2 and 3 a word. An instruction as the plain one it acts as; others unchanged.
+static inline uint32_t rspOpcode(uint32_t op) {
+	if ((op & 0xFAC00000) == 0x40800000) {
+		return 0x40800000 | (op & 0x001FF800);
+	}
+	if ((op & 0xE0000000) == 0xA0000000) {
+		return (op & 0xEFFFFFFF) | (op & 0x08000000) >> 1;
+	}
+	return op;
+}
 void rspBreak(struct N64*);
 // rsp_jit.c, the RSP's recompiler (and its backend for the host, rsp_jit/<arch>/backend.c)
 void* rspJitLookup(struct N64*, uint32_t pc);
@@ -742,6 +767,8 @@ struct RdpGpuShared {
 bool rdpGpuShare(struct N64*, uint32_t addr, uint32_t len, struct RdpGpuShared* shared);
 void rdpGpuRelease(struct N64*);
 int rdpGpuScale(struct N64*);
+// Whether the GPU RDP was refused because this graphics driver draws it wrong.
+bool rdpGpuWrong(void);
 bool rdpGpuHires(struct N64*, uint32_t origin, int stride, bool wide, int rows, int* base, int* x, int* y);
 void rdpWaitDrawn(struct N64*, uint32_t addr, uint32_t len);
 // Creates the GPU RDP or GPU renderer now, if wanted, instead of at the first commands, so their programs
@@ -905,6 +932,7 @@ void hleResume(struct N64*);
 void hleSignalled(struct N64*);
 void rdpDestroy(struct N64*);
 void rdpStateLoad(struct N64*, const struct RDP* saved, bool keepGl);
+void rdpKeyPut(struct RDP* saved);
 void rdpStateGet(struct N64*, struct RDP* out);
 size_t hleStateSize(void);
 void hleStateBlank(void* saved);

@@ -1267,7 +1267,7 @@ static bool exitsAfter(uint32_t op, bool last) {
 static void accLiveness(const uint8_t* ops, uint32_t count) {
 	bool live = true;
 	for (uint32_t k = count; k-- > 0;) {
-		uint32_t op = be32(&ops[k * 4]);
+		uint32_t op = rspOpcode(be32(&ops[k * 4]));
 		acc.liveAfter[k] = exitsAfter(op, k + 1 == count) || live;
 		int use = accUse(op);
 		acc.reads[k] = use & 1;
@@ -1310,7 +1310,7 @@ void* rspCompile(struct N64* n, const uint8_t* ops, uint32_t count, uint32_t sta
 	bool delay = false;
 	uint32_t prev = 0;
 	for (uint32_t k = 0; k < count; ++k) {
-		uint32_t op = be32(&ops[k * 4]), pc = start + k * 4;
+		uint32_t op = rspOpcode(be32(&ops[k * 4])), pc = start + k * 4;
 		bool last = k + 1 == count;
 		acc.k = (int) k;
 		if (k == 0 && plainTiming) {

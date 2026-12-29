@@ -31,6 +31,16 @@ static uint32_t rspCop0Address(int reg) {
 	return reg < 8 ? 0x04040000 + reg * 4 : 0x04100000 + (reg - 8) * 4;
 }
 
+// MTC0. (The pcs are the next instruction's already.)
+static void writeCop0(struct N64* n, uint32_t op, uint32_t v) {
+	uint32_t const before = n->sp.status, next = n->sp.pc & 0xFFC;
+	busWrite32(n, rspCop0Address(RD & 15), v);
+	if ((RD & 15) == 4 && (be32(&n->sp.mem[0x1000 | next]) & 0xFC00003F) == 0x0D &&
+	    rspOpcode(be32(&n->sp.mem[0x1000 | ((next - 4) & 0xFFC)])) == op) {
+		n->rsp.breakIrq = before & 0x40 ? 2 : 1;
+	}
+}
+
 static void branch(struct RSP* r, bool taken, uint32_t target) {
 	if (taken) {
 		r->nextPc = target & 0xFFC;
@@ -296,7 +306,9 @@ static void halt(struct N64* n) {
 	audioCheckEnd(n);
 	n->sp.status |= 3;
 	rspReadsForget(n);
-	if (n->sp.status & 0x40) {
+	uint8_t const before = n->rsp.breakIrq;
+	n->rsp.breakIrq = 0;
+	if (before ? before == 2 : (n->sp.status & 0x40) != 0) {
 		spInterrupt(n, true);
 	}
 }
@@ -574,7 +586,7 @@ void rspCop0(struct N64* n, uint32_t op) {
 			g[RT] = v;
 		}
 	} else if (RS == 0x04) {
-		busWrite32(n, rspCop0Address(RD & 15), g[RT]);
+		writeCop0(n, op, g[RT]);
 	}
 }
 
@@ -585,7 +597,7 @@ void rspBreak(struct N64* n) {
 void rspStep(struct N64* n) {
 	struct RSP* r = &n->rsp;
 	uint32_t pc = n->sp.pc & 0xFFC;
-	uint32_t op = be32(&n->sp.mem[0x1000 | pc]);
+	uint32_t op = rspOpcode(be32(&n->sp.mem[0x1000 | pc]));
 	rspTimingStep(n, op, pc);
 	n->sp.pc = r->nextPc;
 	r->nextPc = (r->nextPc + 4) & 0xFFC;
@@ -724,7 +736,7 @@ void rspStep(struct N64* n) {
 		if (RS == 0x00) {
 			dest = RT, result = busRead32(n, rspCop0Address(RD & 15));
 		} else if (RS == 0x04) {
-			busWrite32(n, rspCop0Address(RD & 15), t);
+			writeCop0(n, op, t);
 		}
 		break;
 	case 0x12:

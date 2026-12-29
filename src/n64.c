@@ -895,7 +895,7 @@ bool n64GlPrecompile(struct N64* n, double ms, int* done, int* total) {
 // D-cache when the line is there and the accuracy keeps the cache's data (lle; otherwise RDRAM has it).
 uint32_t n64Peek(struct N64* n, uint32_t vaddr, int size) {
 	struct CPU* c = &n->cpu;
-	uint32_t const p = vaddr & 0x7FFFFF, i = (vaddr >> 4) & 511;
+	uint32_t const p = vaddr & 0x7FFFFF & ~(uint32_t) (size - 1), i = (vaddr >> 4) & 511;
 	bool const cached = c->dcacheTag[i] != DCACHE_NONE && (c->dcacheTag[i] & ~DCACHE_FILLING) == (p & ~0xFu) && !n->compat && !n->fast;
 	const uint8_t* b = cached ? &c->dcacheData[i][p & 15] : &n->rdram[p];
 	return size == 2 ? (uint32_t) b[0] << 8 | b[1] : b[0];

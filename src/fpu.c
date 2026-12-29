@@ -330,9 +330,9 @@ static void compare(struct N64* n, double a, double b, bool snanA, bool snanB, i
 }
 
 // ROUND, TRUNC, CEIL, FLOOR and CVT to a word or long: denormal, infinite, NaN or past the integer's
-// range (2^31, 2^53) is unimplemented; inexact when rounding changed the value.
+// range (2^31, 2^53) once rounded is unimplemented; inexact when rounding changed the value.
 static void toInteger(struct N64* n, int fd, double v, int k, int mode, bool word) {
-	if (k == FP_SUBNORMAL || k == FP_INFINITE || k == FP_NAN || (word ? v >= 0x1p31 || v < -0x1p31 : v >= 0x1p53 || v <= -0x1p53)) {
+	if (k == FP_SUBNORMAL || k == FP_INFINITE || k == FP_NAN || (word ? v >= 0x1p31 || v <= -0x1p31 - 1 : v >= 0x1p53 || v <= -0x1p53)) {
 		unimplemented(n);
 		return;
 	}

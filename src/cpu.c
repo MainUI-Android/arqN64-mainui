@@ -561,7 +561,8 @@ static uint32_t endianLanes(const struct CPU* c, int size) {
 // Whether compiled code may run: kernel mode. Its addresses are 32-bit ones sign-extended (anything
 // else goes to the interpreter), which 64-bit addressing maps as 32-bit addressing does.
 bool cpuPlainMode(const struct N64* n) {
-	return cpuMode(&n->cpu) == MODE_KERNEL;
+	// Nor does compiled code look for watched addresses.
+	return cpuMode(&n->cpu) == MODE_KERNEL && !(n->cpu.cop0[CP0_WATCHLO] & (WATCH_R | WATCH_W));
 }
 
 // Where an address goes in the mode the CPU is in (the VR4300's segments): nowhere (an address
@@ -732,11 +733,33 @@ bool cpuCodeAddress(struct N64* n, uint64_t vaddr, uint32_t* paddr) {
 	return lo & 2;
 }
 
-// In 32-bit addressing, an address must be a 32-bit one sign-extended.
+// An address that isn't a 32-bit one sign-extended, in 32-bit addressing (Accu64, from hardware). The TLB
+// compares all of it, except in user mode, which takes the low word; an unmapped segment is an error.
+static __attribute__((noinline, cold)) bool addressWide(struct N64* n, uint64_t vaddr, int align, bool store, uint32_t* paddr) {
+	struct CPU* c = &n->cpu;
+	bool const user = cpuMode(c) == MODE_USER;
+	uint64_t const low = (uint64_t) (int64_t) (int32_t) vaddr;
+	bool ok = false;
+	if (!(vaddr & (align - 1)) && (user || segmentOf(c, low, paddr) == SEG_MAPPED)) {
+		ok = translate(n, user ? low : vaddr, store, paddr);
+	} else {
+		faultAddress(c, user ? low : vaddr);
+		cpuException(n, store ? EXC_ADES : EXC_ADEL, 0);
+	}
+	if (!ok && user) {
+		c->cop0[CP0_BADVADDR] = vaddr & 0x3FFFFF00FFFFFFFFull;
+	}
+	return ok;
+}
+
+// In 32-bit addressing, an address is a 32-bit one sign-extended.
 static bool address(struct N64* n, uint64_t vaddr, int align, bool store, uint32_t* paddr) {
+	if (__builtin_expect(!n->compat && (uint64_t) (int64_t) (int32_t) vaddr != vaddr, 0) && !cpuWide(&n->cpu)) {
+		return addressWide(n, vaddr, align, store, paddr);
+	}
 	if ((vaddr & (align - 1)) && n->compat) {
 		vaddr &= ~(uint64_t) (align - 1);
-	} else if ((vaddr & (align - 1)) || (!n->compat && (uint64_t) (int64_t) (int32_t) vaddr != vaddr && !cpuWide(&n->cpu))) {
+	} else if (vaddr & (align - 1)) {
 		faultAddress(&n->cpu, vaddr);
 		cpuException(n, store ? EXC_ADES : EXC_ADEL, 0);
 		return false;
@@ -832,6 +855,8 @@ static uint64_t cop0Read(struct N64* n, int r) {
 	case 25:
 	case 31:
 		return n->cpu.cop0[CP0_LATCH];
+	case CP0_WATCHLO:
+		return n->cpu.cop0[r] & ~(uint64_t) WATCH_PENDING;
 	}
 	return n->cpu.cop0[r];
 }
@@ -866,10 +891,10 @@ static void cop0Write(struct N64* n, int r, uint64_t v) {
 	case CP0_LLADDR:
 		cop0[r] = (cop0[r] & ~0xFFFFFFFFull) | (uint32_t) v;
 		return;
-	case 18:
+	case CP0_WATCHLO:
 		cop0[r] = v & 0xFFFFFFFB;
 		return;
-	case 19:
+	case CP0_WATCHHI:
 		cop0[r] = v & 0xF;
 		return;
 	case 26:
@@ -930,6 +955,52 @@ static void cop0Write(struct N64* n, int r, uint64_t v) {
 	cop0[r] = v;
 }
 
+// A watched access made with EXL or ERL set raises its exception once both are clear, at the next
+// instruction (Accu64, from hardware).
+static void watchDeferred(struct N64* n) {
+	struct CPU* c = &n->cpu;
+	if (!(c->cop0[CP0_WATCHLO] & WATCH_PENDING) || (c->cop0[CP0_STATUS] & (ST_EXL | ST_ERL))) {
+		return;
+	}
+	c->cop0[CP0_WATCHLO] &= ~(uint64_t) WATCH_PENDING;
+	c->curPc = c->pc;
+	c->inDelay = c->nextInDelay;
+	cpuException(n, EXC_WATCH, 0);
+}
+
+// Whether a load or store touches the eight bytes WatchLo names: the exception, before the access.
+// One that raises an address or TLB exception is left to raise it.
+static bool watched(struct N64* n, uint32_t op) {
+	// Bytes the access must be aligned to; 1 for the partial ones.
+	static const uint8_t aligned[32] = {
+		[0x20 - 0x20] = 1, [0x21 - 0x20] = 2, [0x22 - 0x20] = 1, [0x23 - 0x20] = 4,
+		[0x24 - 0x20] = 1, [0x25 - 0x20] = 2, [0x26 - 0x20] = 1, [0x27 - 0x20] = 4,
+		[0x28 - 0x20] = 1, [0x29 - 0x20] = 2, [0x2A - 0x20] = 1, [0x2B - 0x20] = 4,
+		[0x2C - 0x20] = 1, [0x2D - 0x20] = 1, [0x2E - 0x20] = 1,
+		[0x30 - 0x20] = 4, [0x31 - 0x20] = 4, [0x34 - 0x20] = 8, [0x35 - 0x20] = 8, [0x37 - 0x20] = 8,
+		[0x38 - 0x20] = 4, [0x39 - 0x20] = 4, [0x3C - 0x20] = 8, [0x3D - 0x20] = 8, [0x3F - 0x20] = 8,
+	};
+	struct CPU* c = &n->cpu;
+	uint32_t const watch = (uint32_t) c->cop0[CP0_WATCHLO], code = op >> 26;
+	bool const partialLoad = code == 0x1A || code == 0x1B;
+	uint32_t const align = partialLoad ? 1 : code >= 0x20 ? aligned[code - 0x20] : 0;
+	bool const store = (code >= 0x28 && code < 0x30) || code >= 0x38;
+	uint64_t const vaddr = c->gpr[RS] + IMM;
+	uint32_t paddr;
+	if (!align || !(watch & (store ? WATCH_W : WATCH_R)) || (vaddr & (align - 1)) ||
+	    ((code == 0x38 || code == 0x3C) && !c->llBit) ||
+	    ((uint64_t) (int64_t) (int32_t) vaddr != vaddr && !cpuWide(c)) ||
+	    !cpuPeekAddress(n, vaddr, &paddr) || ((paddr ^ watch) & ~7u)) {
+		return false;
+	}
+	if (c->cop0[CP0_STATUS] & (ST_EXL | ST_ERL)) {
+		c->cop0[CP0_WATCHLO] |= WATCH_PENDING;
+		return false;
+	}
+	cpuException(n, EXC_WATCH, 0);
+	return true;
+}
+
 static void cop0Execute(struct N64* n, uint32_t op) {
 	struct CPU* c = &n->cpu;
 	// Outside kernel mode COP0 needs CU0.
@@ -952,6 +1023,7 @@ static void cop0Execute(struct N64* n, uint32_t op) {
 		cop0Write(n, RD, c->gpr[RT]);
 		if (RD == CP0_STATUS || RD == CP0_CAUSE) {
 			c->intHold = interruptPending(n);
+			watchDeferred(n);
 		}
 		return;
 	// CFC0, CTC0 and BC0 do nothing.
@@ -1004,6 +1076,7 @@ static void cop0Execute(struct N64* n, uint32_t op) {
 		c->llBit = false;
 		// The pipeline refilled (nemu64-test's SYSCALL and BREAK round trips).
 		c->stall += 2;
+		watchDeferred(n);
 		return;
 	// RFE, the R3000's; the other functions do nothing (nemu64-test's emulator probes).
 	case 0x10:
@@ -1154,6 +1227,28 @@ static bool store(struct N64* n, uint64_t vaddr, int size, uint64_t v) {
 	return true;
 }
 
+// DIV by a divisor that isn't a 32-bit one sign-extended: the quotient. The divider goes one bit of the
+// dividend at a time through a 67-bit remainder, adding the divisor back after a step that went below
+// zero and subtracting it after one that didn't (Accu64, from hardware).
+static uint32_t divideWide(int32_t dividend, uint64_t divisor) {
+	unsigned __int128 const mask = ((unsigned __int128) 1 << 67) - 1;
+	bool const negative = (dividend < 0) != ((divisor >> 31) & 1);
+	uint32_t const a = dividend < 0 ? 0u - (uint32_t) dividend : (uint32_t) dividend;
+	uint64_t const magnitude = divisor & 0x80000000u ? 0 - divisor : divisor;
+	unsigned __int128 const d = (unsigned __int128) (__int128) (int64_t) magnitude & mask;
+	unsigned __int128 rest = 0;
+	uint32_t q = 0;
+	bool subtract = true;
+	for (int bit = 31; bit >= 0; --bit) {
+		rest = ((rest << 1) | ((a >> bit) & 1)) & mask;
+		rest += subtract ? (~d & mask) + 1 : d;
+		subtract = (rest >> 67) & 1;
+		rest &= mask;
+		q = q << 1 | subtract;
+	}
+	return negative ? 0u - q : q;
+}
+
 static void special(struct N64* n, uint32_t op) {
 	struct CPU* c = &n->cpu;
 	uint64_t* r = c->gpr;
@@ -1232,11 +1327,13 @@ static void special(struct N64* n, uint32_t op) {
 	}
 	case 0x1A: {
 		c->stall += 36;
-		// A divisor whose bits 63 and 31 agree divides as 64 bits (Thar0's integer multiply and divide
-		// test); the others as their low 32 bits.
 		int32_t const a = (int32_t) s;
-		int64_t const b = (t >> 63) == ((t >> 31) & 1) ? (int64_t) t : (int32_t) t;
-		if (b == 0) {
+		int64_t const b = (int32_t) t;
+		if ((uint64_t) b != t) {
+			uint32_t const q = divideWide(a, t);
+			c->lo = sext32(q);
+			c->hi = sext32((uint32_t) a - q * (uint32_t) t);
+		} else if (b == 0) {
 			c->lo = a < 0 ? 1 : ~0ull;
 			c->hi = sext32((uint32_t) a);
 		} else {
@@ -1528,6 +1625,7 @@ static void loadStore(struct N64* n, uint32_t op) {
 	case 0x22:
 	case 0x26: {
 		if (!load(n, vaddr & ~3ull, 4, &v)) {
+			c->cop0[CP0_BADVADDR] |= vaddr & 3;
 			return;
 		}
 		int const off = endianLanes(c, 4) ? 3 - (int) (vaddr & 3) : (int) (vaddr & 3);
@@ -1547,6 +1645,7 @@ static void loadStore(struct N64* n, uint32_t op) {
 	case 0x1A:
 	case 0x1B: {
 		if (!load(n, vaddr & ~7ull, 8, &v)) {
+			c->cop0[CP0_BADVADDR] |= vaddr & 7;
 			return;
 		}
 		int const off = endianLanes(c, 4) ? 7 - (int) (vaddr & 7) : (int) (vaddr & 7);
@@ -1856,7 +1955,13 @@ static void execute(struct N64* n, uint32_t op) {
 			cpuException(n, EXC_CPU, 1);
 			return;
 		}
+		if (__builtin_expect((c->cop0[CP0_WATCHLO] & (WATCH_R | WATCH_W)) != 0, 0) && watched(n, op)) {
+			return;
+		}
 		cop1Memory(n, op);
+		return;
+	}
+	if (__builtin_expect((c->cop0[CP0_WATCHLO] & (WATCH_R | WATCH_W)) != 0, 0) && watched(n, op)) {
 		return;
 	}
 	loadStore(n, op);

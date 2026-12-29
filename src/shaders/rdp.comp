@@ -44,7 +44,7 @@ int u(int i) { return words[i >> 2][i & 3]; }
 
 // What the batch's primitives use (rdp.c gpuFeatures), one bit each in FEATURES, so the compiler can
 // leave out the rest. Everything is on by default.
-layout(constant_id = 0) const uint FEATURES = 0xFFFFFu;
+layout(constant_id = 0) const uint FEATURES = 0x3FFFFFu;
 // The color image's pixel size (1 to 3) if the variant fixes it, else 0 to use the batch's, u(8).
 layout(constant_id = 1) const int F_CSIZE = 0;
 // Draws the picture at u(11) times the resolution, alongside the native one in RDRAM. Each invocation
@@ -58,6 +58,7 @@ const bool HAS_TWO = (FEATURES & 0x200u) != 0u, HAS_COPY = (FEATURES & 0x400u) !
 const bool HAS_CONV = (FEATURES & 0x1000u) != 0u, HAS_ZBUF = (FEATURES & 0x2000u) != 0u, HAS_TLUT = (FEATURES & 0x4000u) != 0u;
 const bool HAS_T4 = (FEATURES & 0x8000u) != 0u, HAS_T8 = (FEATURES & 0x10000u) != 0u, HAS_T16 = (FEATURES & 0x20000u) != 0u;
 const bool HAS_YUV = (FEATURES & 0x40000u) != 0u, HAS_T32 = (FEATURES & 0x80000u) != 0u;
+const bool HAS_KEY = (FEATURES & 0x100000u) != 0u, HAS_NEXT = (FEATURES & 0x200000u) != 0u;
 
 int gK = 1, gSi = 0, gSj = 0, gHiAt = 0;
 bool gHiIn = false;
@@ -82,7 +83,7 @@ const int T_YL = 0, T_YM = 1, T_YH = 2, T_XL = 3, T_DXL = 4, T_XH = 5, T_DXH = 6
 const int T_SV = 13, T_SDE = 17, T_TV = 21, T_TDE = 24, T_ZV = 27, T_ZDE = 28, T_SDY = 29, T_ZDY = 33, T_FLIP = 34;
 const int S_OM_LO = 0, S_OM_HI = 1, S_CB_LO = 2, S_CB_HI = 3, S_CADDR = 4, S_CWIDTH = 5, S_CSIZE = 6, S_ZADDR = 7;
 const int S_FOG = 8, S_BLEND = 9, S_PRIM = 10, S_ENV = 11, S_PRIMLOD = 12, S_PRIMZ = 13, S_MINLEVEL = 14;
-const int S_K4 = 15, S_K5 = 16, S_FILL = 17, S_TMEM = 18, S_TILES = 19, TILE_SIZE = 15, S_KCONV = 19 + 8 * 15;
+const int S_K4 = 15, S_K5 = 16, S_FILL = 17, S_TMEM = 18, S_TILES = 19, TILE_SIZE = 15, S_KCONV = 19 + 8 * 15, S_KEY = S_KCONV + 4;
 
 
 // ---- The primitive being drawn
@@ -91,14 +92,15 @@ uint omLo, omHi, cbLo, cbHi;
 ivec4 gFog, gBlend, gPrim, gEnv;
 int gPrimLod, gK4, gK5, gTmem, gMaxLevel, gMinLevel, gSeq;
 ivec4 gKConv;
+ivec3 gKeyCenter, gKeyScale, gKeyWidth;
 
 // ---- The pixel
-ivec4 pShade, pTex0, pTex1, pCombined;
+ivec4 pShade, pTex0, pTex1, pCombined, pNext;
 int pX, pY, pZ, pLodFrac, pCvg, pDz, pPrimDz;
 bool pCvbit;
 int blShiftA, blShiftB;
 ivec4 lastCombined;
-bool shaded;
+bool shaded, gNextOn;
 
 // rdp.c's pixelNoise: a hash of the pixel and the primitive's number.
 int pixelNoise(int x, int y, uint tag) {
@@ -392,8 +394,8 @@ int tileField(int t, int f) {
 const int T_FORMAT = 0, T_SIZE = 1, T_LINE = 2, T_TMEM = 3, T_PALETTE = 4, T_CMS = 5, T_CMT = 6, T_MASKS = 7;
 const int T_MASKT = 8, T_SHIFTS = 9, T_SHIFTT = 10, T_SL = 11, T_TL = 12, T_SH = 13, T_TH = 14;
 
-ivec4 tlutColor(int index) {
-	int a = 0x800 + index * 8;
+ivec4 tlutColor(int index, int lane) {
+	int a = 0x800 + index * 8 + lane * 2;
 	int v = int(tmemHalf(a));
 	if (((omHi >> 14) & 1u) != 0u) {
 		return ivec4(v >> 8, v >> 8, v >> 8, v & 255);
@@ -402,7 +404,7 @@ ivec4 tlutColor(int index) {
 	return ivec4(cr << 3 | cr >> 2, cg << 3 | cg >> 2, cb << 3 | cb >> 2, (v & 1) != 0 ? 255 : 0);
 }
 
-ivec4 texel(int t, int s, int tt) {
+ivec4 texel(int t, int s, int tt, int lane) {
 	int base = tileField(t, T_TMEM) * 8 + tt * tileField(t, T_LINE) * 8;
 	int swap = (tt & 1) != 0 ? 4 : 0;
 	bool tlut = HAS_TLUT && ((omHi >> 15) & 1u) != 0u;
@@ -412,7 +414,7 @@ ivec4 texel(int t, int s, int tt) {
 		int a = (base + (s >> 1)) ^ swap;
 		int v = int((s & 1) != 0 ? tmemByte(a) & 15u : tmemByte(a) >> 4);
 		if (tlut) {
-			return tlutColor(tileField(t, T_PALETTE) << 4 | v);
+			return tlutColor(tileField(t, T_PALETTE) << 4 | v, lane);
 		}
 		if (format == 2) {
 			int i = tileField(t, T_PALETTE) << 4 | v;
@@ -428,7 +430,7 @@ ivec4 texel(int t, int s, int tt) {
 	if (HAS_T8 && size == 1) {
 		int v = int(tmemByte((base + s) ^ swap));
 		if (tlut) {
-			return tlutColor(v);
+			return tlutColor(v, lane);
 		}
 		if (format == 3) {
 			return ivec4((v >> 4) * 17, (v >> 4) * 17, (v >> 4) * 17, (v & 15) * 17);
@@ -448,13 +450,16 @@ ivec4 texel(int t, int s, int tt) {
 			return ivec4(v >> 8, v >> 8, v >> 8, v & 255);
 		}
 		if (tlut) {
-			return tlutColor(v >> 8);
+			return tlutColor(v >> 8, lane);
 		}
 		int cr = (v >> 11) & 31, cg = (v >> 6) & 31, cb = (v >> 1) & 31;
 		return ivec4(cr << 3 | cr >> 2, cg << 3 | cg >> 2, cb << 3 | cb >> 2, (v & 1) != 0 ? 255 : 0);
 	}
 	if (!HAS_T32) {
 		return ivec4(0);
+	}
+	if (tlut) {
+		return tlutColor(int(tmemHalf((base + s * 2) ^ swap)) >> 8, lane);
 	}
 	int a = (base & 0x7FF) + s * 2;
 	a ^= swap;
@@ -525,7 +530,7 @@ int texMask(int c, int mask, bool mirror) {
 // small.
 ivec4 sampleTile(int t, int s, int tt, bool bilerp) {
 	t &= 7;
-	bool quad = ((omHi >> 13) & 1u) != 0u, tlut = ((omHi >> 15) & 1u) != 0u, midMode = ((omHi >> 8) & 1u) != 0u;
+	bool quad = ((omHi >> 13) & 1u) != 0u, tlut = ((omHi >> 15) & 1u) != 0u, midMode = ((omHi >> 12) & 1u) != 0u;
 	bool bilinear = HAS_BILERP && bilerp && ((omHi >> 20) & 3u) < 2u;
 	int cmS = tileField(t, T_CMS), cmT = tileField(t, T_CMT), maskS = tileField(t, T_MASKS), maskT = tileField(t, T_MASKT);
 	int cs = texClamp(s, (cmS & 2) != 0 || maskS == 0, tileField(t, T_SL), tileField(t, T_SH), tileField(t, T_SHIFTS));
@@ -553,7 +558,7 @@ ivec4 sampleTile(int t, int s, int tt, bool bilerp) {
 	for (int k = 0; k < count; ++k) {
 		int ks = k == 0 ? (upper ? s1 : s0) : k == 1 || k == 3 ? s1 : s0;
 		int kt = k == 0 ? (upper ? t1 : t0) : k >= 2 ? t1 : t0;
-		ivec4 c = texel(t, ks, kt);
+		ivec4 c = texel(t, ks, kt, k == 0 && upper ? 3 : k);
 		if (k == 0) {
 			b = c;
 		} else if (k == 1) {
@@ -616,6 +621,12 @@ ivec3 rgbIn(int sel, int which) {
 	case 3: return ivec3(gPrim.r, gPrim.g, gPrim.b);
 	case 4: return ivec3(pShade.r, pShade.g, pShade.b);
 	case 5: return ivec3(gEnv.r, gEnv.g, gEnv.b);
+	}
+	if (HAS_KEY && sel == 6 && which == 1) {
+		return gKeyCenter;
+	}
+	if (HAS_KEY && sel == 6 && which == 2) {
+		return gKeyScale;
 	}
 	return ivec3(rgbScalar(sel, which));
 }
@@ -682,6 +693,22 @@ ivec4 combine(int cycle) {
 	int aa = ext9(alphaIn(aA, false)), ab = ext9(alphaIn(aB, false));
 	int am = sign9(alphaIn(aMul, true)), ad = ext9(alphaIn(aAdd, false));
 	return ivec4(rgb, (((aa - ab) * am + (ad << 8) + 0x80) >> 8) & 0x1FF);
+}
+
+// Chroma keying (rdp.c keyPixel): the last cycle's first input as the colour, and the key's alpha.
+int keyPixel(inout ivec4 color) {
+	ivec3 first = rgbIn(int(cbHi >> 5) & 15, 0);
+	ivec3 a = ext9v(first), b = ext9v(rgbIn(int(cbLo >> 24) & 15, 1));
+	ivec3 m = sign9v(rgbIn(int(cbHi) & 31, 2)), d = ext9v(rgbIn(int(cbLo >> 6) & 7, 3));
+	ivec3 away = (((a - b) * m + (d << 8) + 0x80) << 15) >> 15;
+	int nearest = 255;
+	for (int i = 0; i < 3; ++i) {
+		int v = away[i];
+		v = v > 0 ? ((v & 15) == 8 ? 16 - v : -v) : v;
+		nearest = min(nearest, v + (gKeyWidth[i] << 4));
+	}
+	color.r = first.r, color.g = first.g, color.b = first.b;
+	return max(nearest, 0);
 }
 
 int blendSel(int cycle, int i) {
@@ -777,19 +804,27 @@ void shadePixel(int x, int y) {
 	pCombined = lastCombined;
 	ivec4 c = ivec4(0);
 	int firstAlpha = 0;
+	ivec4 keyCombined = lastCombined;
 	for (int cycle = HAS_TWO && cycleType == 1 ? 0 : 1; cycle < 2; ++cycle) {
 		c = combine(cycle);
 		pCombined = c;
 		if (cycle == 0) {
 			firstAlpha = c.a;
+			keyCombined = c;
 			// As in rdp.c, the second cycle sees the pipelined texels.
 			ivec4 swap = pTex0;
 			pTex0 = pTex1;
-			pTex1 = swap;
+			pTex1 = HAS_NEXT && gNextOn ? pNext : swap;
 		}
 	}
 	lastCombined = c;
 	shaded = true;
+	bool key = HAS_KEY && ((omHi >> 8) & 1u) != 0u;
+	int keyAlpha = 0;
+	if (key) {
+		pCombined = keyCombined;
+		keyAlpha = keyPixel(c);
+	}
 	c = ivec4(clamp9(c.r), clamp9(c.g), clamp9(c.b), clamp9(c.a));
 	bool antialias = ((omLo >> 3) & 1u) != 0u, cvgTimesAlpha = ((omLo >> 12) & 1u) != 0u;
 	bool imageRead = ((omLo >> 6) & 1u) != 0u, colorOnCvg = ((omLo >> 7) & 1u) != 0u, force = ((omLo >> 14) & 1u) != 0u;
@@ -809,7 +844,7 @@ void shadePixel(int x, int y) {
 		scaled = (alpha * cvg + 4) >> 3;
 		cvg = scaled >> 5;
 	}
-	alpha = cvgAlpha ? scaled : alpha + alphaDither;
+	alpha = cvgAlpha ? scaled : key ? keyAlpha : alpha + alphaDither;
 	c.a = clamp(alpha, 0, 255);
 	if (!(HAS_TWO && cycleType == 1)) {
 		reference = c.a;
@@ -961,13 +996,24 @@ bool lodFracUsed() {
 	return cycle1 || (((omHi >> 20) & 3u) == 1u && cycle0);
 }
 
+// rdp.c nextTexelUsed.
+bool nextTexelUsed() {
+	uint m = cbHi & 31u;
+	return ((omHi >> 21) & 1u) == 0u && (((cbHi >> 5) & 15u) == 2u || ((cbLo >> 24) & 15u) == 2u || m == 2u || m == 9u || ((cbLo >> 6) & 7u) == 2u ||
+	        ((cbLo >> 21) & 7u) == 2u || ((cbLo >> 3) & 7u) == 2u || ((cbLo >> 18) & 7u) == 2u || (cbLo & 7u) == 2u);
+}
+
+int lodStep(int d) {
+	return d < 0 ? ~d : d;
+}
+
 int levelOfDetail(int primTile, int s, int t, int sx, int tx, int sy, int ty, out int t1, out int t2) {
 	bool lodEn = ((omHi >> 16) & 1u) != 0u, sharpen = ((omHi >> 17) & 1u) != 0u, detail = ((omHi >> 18) & 1u) != 0u;
 	bool clampIt = s < -0x10000 || s > 0xFFFF || t < -0x10000 || t > 0xFFFF || sx < -0x10000 || sx > 0xFFFF ||
 	               tx < -0x10000 || tx > 0xFFFF || sy < -0x10000 || sy > 0xFFFF || ty < -0x10000 || ty > 0xFFFF;
 	int lod = 0;
 	if (!clampIt) {
-		lod = max(max(abs(sx - s), abs(tx - t)), max(abs(sy - s), abs(ty - t)));
+		lod = max(max(lodStep(sx - s), lodStep(tx - t)), max(lodStep(sy - s), lodStep(ty - t)));
 		lod = lod >= 0x4000 ? (lod & 0x3FFF) | 0x4000 : lod;
 	}
 	int tile = 0, frac;
@@ -1023,6 +1069,12 @@ void loadState(int p) {
 	gK4 = data[gS + S_K4];
 	gK5 = data[gS + S_K5];
 	gKConv = ivec4(data[gS + S_KCONV], data[gS + S_KCONV + 1], data[gS + S_KCONV + 2], data[gS + S_KCONV + 3]);
+	if (HAS_KEY) {
+		int hi = data[gS + S_KEY], lo = data[gS + S_KEY + 1], red = data[gS + S_KEY + 2];
+		gKeyWidth = ivec3((red >> 16) & 0xFFF, (hi >> 12) & 0xFFF, hi & 0xFFF);
+		gKeyCenter = ivec3((red >> 8) & 255, (lo >> 24) & 255, (lo >> 8) & 255);
+		gKeyScale = ivec3(red & 255, (lo >> 16) & 255, lo & 255);
+	}
 	gTmem = data[gS + S_TMEM];
 	gMaxLevel = data[p + P_MAXLEVEL];
 	gSeq = data[p + P_SEQ];
@@ -1126,7 +1178,8 @@ void drawPrim(int p, int x, int y, ivec4 span) {
 	pPrimDz = data[p + 23];
 	int tile = data[p + P_TILE];
 	bool tex = false, lod = false, copy = false;
-	ivec2 st = ivec2(0), sx = ivec2(0), sy = ivec2(0);
+	ivec2 st = ivec2(0), sx = ivec2(0), sy = ivec2(0), next = ivec2(0);
+	gNextOn = false;
 	if (HAS_FILL && kind == KIND_FILL) {
 		fillPixel(x, y);
 		return;
@@ -1190,6 +1243,8 @@ void drawPrim(int p, int x, int y, ivec4 span) {
 		}
 		if (HAS_TEX && (flags & 2) != 0) {
 			tex = true;
+			// (at a higher resolution the next pixel would be too far away)
+			gNextOn = HAS_NEXT && !HIRES && nextTexelUsed();
 			lod = HAS_LOD && (((omHi >> 16) & 1u) != 0u || lodFracUsed());
 			bool persp = HAS_PERSP && ((omHi >> 19) & 1u) != 0u;
 			ivec3 stw, stwX, stwY;
@@ -1201,8 +1256,9 @@ void drawPrim(int p, int x, int y, ivec4 span) {
 				stwY[i] = stw[i] + (data[p + P_TDY + i] & ~0x7FFF);
 			}
 			st = texCoords(stw.x, stw.y, stw.z, persp);
-			if (lod) {
+			if (lod || gNextOn) {
 				sx = texCoords(stwX.x, stwX.y, stwX.z, persp);
+				next = sx;
 				sy = texCoords(stwY.x, stwY.y, stwY.z, persp);
 			}
 		}
@@ -1220,10 +1276,12 @@ void drawPrim(int p, int x, int y, ivec4 span) {
 		}
 		st = ivec2(s, t);
 		tex = true;
+		gNextOn = HAS_NEXT && !HIRES && nextTexelUsed();
 		lod = HAS_LOD && cycleType < 2 && (((omHi >> 16) & 1u) != 0u || lodFracUsed());
 		sx = ivec2(s + (flip ? 0 : dsdx >> 5), t + (flip ? dtdy >> 5 : 0));
 		sy = ivec2(s + (flip ? dsdx >> 5 : 0), t + (flip ? 0 : dtdy >> 5));
 		copy = HAS_COPY && cycleType == 2;
+		next = flip ? ivec2(s, ((t0 << 5) + (dx + 1) * dtdy) >> 5) : ivec2(((s0 << 5) + (dx + 1) * dsdx) >> 5, t);
 		pZ = data[gS + S_PRIMZ];
 	} else {
 		pZ = data[gS + S_PRIMZ];
@@ -1238,17 +1296,23 @@ void drawPrim(int p, int x, int y, ivec4 span) {
 		int cycleType = int(omHi >> 20) & 3;
 		bool filter0 = cycleType >= 2 || ((omHi >> 11) & 1u) != 0u, filter1 = ((omHi >> 10) & 1u) != 0u;
 		bool convertOne = HAS_CONV && ((omHi >> 9) & 1u) != 0u;
-		int samples = HAS_TWO && cycleType == 1 ? 2 : 1;
+		bool two = HAS_TWO && cycleType == 1;
 		ivec4 first = ivec4(0);
-		for (int i = 0; i < samples; ++i) {
+		// Two cycles' texels, then the next pixel's first (from this pixel's level of detail).
+		int last = HAS_NEXT && gNextOn ? 3 : two ? 2 : 1;
+		for (int i = 0; i < last; ++i) {
+			if (i == 1 && !two) {
+				continue;
+			}
 			ivec4 c;
 			bool conv;
 			if (i == 1 && convertOne) {
 				c = first;
 				conv = true;
 			} else {
-				bool f = i == 0 ? filter0 : filter1;
-				c = sampleTile(i == 0 ? t1 : t2, st.x, st.y, f);
+				bool f = i == 1 ? filter1 : filter0;
+				ivec2 at = i == 2 ? next : st;
+				c = sampleTile(i == 1 ? t2 : t1, at.x, at.y, f);
 				conv = !f;
 				if (i == 0) {
 					first = c;
@@ -1259,20 +1323,23 @@ void drawPrim(int p, int x, int y, ivec4 span) {
 			}
 			if (i == 0) {
 				pTex0 = c;
-			} else {
+			} else if (i == 1) {
 				pTex1 = c;
+			} else {
+				pNext = c;
 			}
 		}
-		if (samples == 1) {
-			pTex1 = pTex0;
+		if (!two) {
+			pTex1 = HAS_NEXT && gNextOn ? pNext : pTex0;
 		}
 	}
 	if (HAS_COPY && copy) {
-		if ((omLo & 1u) != 0u && pTex0.a == 0) {
+		int ti = tile & 7;
+		bool bytes = data[gS + S_CSIZE] == 1 && tileField(ti, T_SIZE) == 1;
+		if ((omLo & 1u) != 0u && pTex0.a == 0 && !bytes) {
 			return;
 		}
-		int ti = tile & 7;
-		if (data[gS + S_CSIZE] == 1 && tileField(ti, T_SIZE) == 1) {
+		if (bytes) {
 			// Copying into an 8-bit image moves the texel bytes themselves (palette indices).
 			bool flip = data[p + P_FLIP] != 0;
 			int dx = x - data[p + P_CX0], dy = y - data[p + P_CY0];
@@ -1280,8 +1347,14 @@ void drawPrim(int p, int x, int y, ivec4 span) {
 			int ss = wrapS(ti, st.x, f);
 			int tt = wrapT(ti, ((data[p + P_T0] << 5) + (flip ? dx : dy) * data[p + P_DTDY]) >> 5, f);
 			int a = (tileField(ti, T_TMEM) * 8 + tt * tileField(ti, T_LINE) * 8 + ss) ^ ((tt & 1) != 0 ? 4 : 0);
-			fbColor = tmemByte(a);
-			colorDirty = true;
+			uint v = tmemByte(a);
+			if (((omHi >> 15) & 1u) != 0u) {
+				v = tmemByte(0x800 + int(v) * 8);
+			}
+			if ((omLo & 1u) == 0u || int(v) >= gBlend.a) {
+				fbColor = v;
+				colorDirty = true;
+			}
 			return;
 		}
 		writePixel(x, y, pTex0);

@@ -22,7 +22,8 @@
 
 // The combine mode's high and low words, the modes (glr.c's MODE_*) and the level of detail. In LOD,
 // bit 0 means it's worked out, 1 that it picks the tiles, 2 sharpen, 3 detail, bits 4-6 hold the
-// primitive's levels and 8-12 the minimum.
+// primitive's levels and 8-12 the minimum. Bit 16 is chroma keying, 17 that the last cycle reads texel 1
+// (the next pixel's texel 0), and 18 mid-texel sampling.
 layout(constant_id = 0) const uint KEY_HI = 0u;
 layout(constant_id = 1) const uint KEY_LO = 0u;
 layout(constant_id = 2) const uint MODES = 0u;
@@ -51,6 +52,8 @@ layout(std140, set = 0, binding = 8) uniform Draw {
 	ivec4 image[8];
 	// The scissor's left and right edges for the samples, in the form coverage() uses
 	ivec4 cover;
+	// Chroma keying's center, scale and width per channel (setKey)
+	vec4 keyCenter, keyScale, keyWidth;
 } u;
 // The key for DYNAMIC: the words above, then the flags laid out as in FLAGS (read combined, alpha
 // dither, compare noise, the coverage model's modes).
@@ -79,7 +82,8 @@ layout(input_attachment_index = 1, set = 0, binding = 11) uniform highp usubpass
 layout(location = 0) in vec4 vShade;
 #endif
 layout(location = 1) in vec3 vTex;
-// The primitive's number and its depth slope
+// The primitive's number, then its depth slope (bits 0-15) and whether the RDP draws its rows from right
+// to left (bit 16)
 layout(location = 2) flat in uvec2 vSeq;
 // The primitive's edges (glr.c coverEdges)
 layout(location = 3) flat in ivec4 vEdges0;
@@ -117,6 +121,10 @@ bool compareNoise() { return DYNAMIC ? any.flags.z != 0u : (FLAGS & 8u) != 0u; }
 // depth mode.
 uint coverFlags() { return DYNAMIC ? any.flags.w : FLAGS >> 4u; }
 
+int slopeOf() { return int(vSeq.y & 0xFFFFu); }
+// The way along a row the RDP goes, which is where the next pixel is.
+int rowStep() { return (vSeq.y & 0x10000u) != 0u ? -1 : 1; }
+
 vec3 e8(vec3 v) { return floor(v * 255.0 + 0.5); }
 float e8(float v) { return floor(v * 255.0 + 0.5); }
 // rdp.c's clamp9. The combiner keeps 9 bits, where 0x100-0x17F saturate and 0x180-0x1FF are negative.
@@ -129,21 +137,23 @@ vec3 s9(vec3 v) { v = floor(v * 255.0 + 0.5); return v - 512.0 * step(256.0, v);
 float s9(float v) { v = floor(v * 255.0 + 0.5); return v - 512.0 * step(256.0, v); }
 
 // Returns a texel and the next one on each axis (the coordinate one whole texel on, as the filter takes
-// it) as s0, s1, t0, t1, along with the first texel's fractions. Clamping matches rdp.c: below 0 goes to
-// 0, anything else to at most the last texel, whatever that is. Both axes are done at once, with c,
+// it) as s0, s1, t0, t1, along with the first texel's fractions. Shifting and clamping match rdp.c
+// (texClamp): a shift left keeps 16 bits, below 0 goes to 0, and from the tile's end on it's the last
+// texel with no fraction. Both axes are done at once, with c,
 // shift, lo, hi, cm and mask holding a value per axis. Whatever depends only on the tile is the same for
 // the whole draw, so the compiler works it out once in the shader's preamble. Per pixel there are only
 // selects, shifts and masks, never an integer multiply, which takes three instructions on Adreno.
 ivec4 wrapCoords(ivec2 c, ivec2 shift, ivec2 lo, ivec2 hi, ivec2 cm, ivec2 mask, out ivec2 frac) {
 	bvec2 down = lessThan(shift, ivec2(11));
-	c = (c >> mix(ivec2(0), shift, down)) << mix(16 - shift, ivec2(0), down);
-	ivec2 step = ivec2(32) << mix(16 - shift, ivec2(0), down);
+	c = clamp(c, -0x8000, 0x7FFF);
+	c = (c << mix(32 - shift, ivec2(0), down)) >> mix(ivec2(16), shift, down);
 	c -= lo << 3;
-	ivec4 p = ivec4(c.x, c.x + step.x, c.y, c.y + step.y);
 	ivec4 m = mask.xxyy;
-	bvec4 has = notEqual(m, ivec4(0)), clampIt = bvec4(uvec4(notEqual(cm.xxyy & 2, ivec4(0))) | uvec4(not(has)));
-	p = mix(p, mix(ivec4(0), min(p, ((hi - lo) << 3).xxyy), greaterThanEqual(p, ivec4(0))), clampIt);
-	frac = p.xz & 31;
+	bvec4 has = notEqual(m, ivec4(0));
+	bvec2 clampIt = bvec2(uvec2(notEqual(cm & 2, ivec2(0))) | uvec2(not(has.xz)));
+	c = mix(c, mix(max(c, 0), (((hi >> 2) - (lo >> 2)) & 0x3FF) << 5, greaterThanEqual(c, (hi - lo) << 3)), clampIt);
+	frac = c & 31;
+	ivec4 p = ivec4(c.x, c.x + 32, c.y, c.y + 32);
 	ivec4 i = p >> 5;
 	// Mirror: a set bit m flips the bits below it. Shifting bit m up to the sign and back gives all ones.
 	ivec4 mirror = mix(ivec4(0), ivec4(-1), bvec4(uvec4(notEqual(cm.xxyy & 1, ivec4(0))) & uvec4(has)));
@@ -184,13 +194,14 @@ int rdpDivide(int st, int w, bool carry, int shift, int rcp) {
 	return shift != 14 ? prod >> (13 - shift) : int(uint(prod) << 1);
 }
 // A rectangle's S and T stepped as the RDP does, where glr.c sends them in the edges (edge 6 below zero).
-ivec2 rectangleCoord() {
-	ivec2 p = ivec2(gl_FragCoord.xy);
+ivec2 rectangleCoord(int ahead) {
+	ivec2 p = ivec2(gl_FragCoord.xy) + ivec2(ahead, 0);
 	p = (vEdges1.z & 1) != 0 ? p.yx : p;
 	return clamp(ivec2(vEdges0.x + p.x * vEdges0.y, vEdges0.z + p.y * vEdges0.w) >> 5, ivec2(-0x10000), ivec2(0xFFFF));
 }
-ivec2 texCoord() {
-	vec3 top = vTex - 0.5 * dFdx(vTex) - 0.5 * dFdy(vTex);
+// (ahead: so many of the GPU's pixels to the right)
+ivec2 texCoord(int ahead) {
+	vec3 top = vTex + (float(ahead) - 0.5) * dFdx(vTex) - 0.5 * dFdy(vTex);
 	int s, tt;
 	if (u.persp != 0) {
 		int w = int(floor(top.z * 32767.0));
@@ -205,7 +216,7 @@ ivec2 texCoord() {
 		s = rdpDivide(int(floor(top.x * 32.0 + 0.01)), w, carry, shift, rcp);
 		tt = rdpDivide(int(floor(top.y * 32.0 + 0.01)), w, carry, shift, rcp);
 	} else if (vEdges1.z < 0) {
-		return rectangleCoord();
+		return rectangleCoord(ahead);
 	} else {
 		s = int(floor(top.x * 32.0 + 0.01)), tt = int(floor(top.y * 32.0 + 0.01));
 	}
@@ -213,13 +224,13 @@ ivec2 texCoord() {
 }
 // Shader Accuracy Fast does the divide in floats. The RDP's divide works out to s * 2^15 / w, where w
 // is q * 2^15.
-vec2 texCoordFloat() {
-	vec3 top = vTex - 0.5 * dFdx(vTex) - 0.5 * dFdy(vTex);
+vec2 texCoordFloat(int ahead) {
+	vec3 top = vTex + (float(ahead) - 0.5) * dFdx(vTex) - 0.5 * dFdy(vTex);
 	return top.xy * 32.0 / (u.persp != 0 ? top.z : 1.0);
 }
-ivec2 texCoordSimple() {
-	if (vEdges1.z < 0) return rectangleCoord();
-	return ivec2(clamp(floor(texCoordFloat() + 0.01), -65536.0, 65535.0));
+ivec2 texCoordSimple(int ahead) {
+	if (vEdges1.z < 0) return rectangleCoord(ahead);
+	return ivec2(clamp(floor(texCoordFloat(ahead) + 0.01), -65536.0, 65535.0));
 }
 // Finds where the image keeps the tile's four filter texels (s0 t0, s1 t0, s0 t1, s1 t1). A column past
 // the fold moves two rows down per fold, and then rows wrap.
@@ -251,6 +262,8 @@ void tileAddress(ivec4 a, ivec4 b, ivec4 c, ivec4 image, ivec2 st, out ivec4 x4,
 // Filtering Smooth uses all four texels, the way GPUs filter.
 vec4 tileFilter(vec4 c0, vec4 c1, vec4 c2, vec4 c3, ivec2 f) {
 	if (TEX_FILTER == 1u) return mix(mix(c0, c1, float(f.x) / 32.0), mix(c2, c3, float(f.x) / 32.0), float(f.y) / 32.0);
+	// Mid-texel sampling: exactly between the four, their average.
+	if ((keyWord(3) & 0x40000u) != 0u && f == ivec2(16)) return floor((floor((c0 + c1 + c2 + c3) * 255.0 + 0.5) + 2.0) / 4.0) / 255.0;
 	bool upper = f.x + f.y >= 32;
 	vec4 b = floor((upper ? c3 : c0) * 255.0 + 0.5), t10 = floor(c1 * 255.0 + 0.5), t01 = floor(c2 * 255.0 + 0.5);
 	vec2 k = vec2(upper ? 32 - f.yx : f);
@@ -309,7 +322,8 @@ vec4 levelTexel(int k, ivec2 p) {
 	return texelFetch(uTex7, p, 0);
 }
 vec4 sampleLevel(int k, int levels, ivec2 st) {
-	k = clamp(k, 0, levels - 1);
+	// (all eight tiles: the ninth is the first again)
+	k = levels == 8 ? k & 7 : clamp(k, 0, levels - 1);
 	ivec4 c = u.tile[3 * k + 2], x4, y4;
 	ivec2 f;
 	tileAddress(u.tile[3 * k], u.tile[3 * k + 1], c, u.image[k], st, x4, y4, f);
@@ -327,6 +341,7 @@ vec3 rgbIn(int which, int sel) {
 	if (sel == 4) return shade.rgb;
 	if (sel == 5) return u.env.rgb;
 	if (which == 2) {
+		if (sel == 6) return u.keyScale.rgb;
 		if (sel == 7) return vec3(combined.a);
 		if (sel == 8) return vec3(tex0.a);
 		if (sel == 9) return vec3(tex1.a);
@@ -341,6 +356,7 @@ vec3 rgbIn(int which, int sel) {
 	if (which == 0 && sel == 7) return noise();
 	// K4 from the color conversion (used for the hero's mouth in a 2001 3D platformer)
 	if (which == 1 && sel == 7) return vec3(u.k.x);
+	if (which == 1 && sel == 6) return u.keyCenter.rgb;
 	return (which == 0 || which == 3) && sel == 6 ? vec3(1.0) : vec3(0.0);
 }
 float alphaIn(int sel, bool multiplier) {
@@ -357,6 +373,9 @@ float alphaIn(int sel, bool multiplier) {
 vec3 rgb8(int which, int sel, bool afterFirst) {
 	if ((which == 0 || which == 3) && sel == 6) return vec3(256.0);
 	vec3 v = rgbIn(which, sel);
+	// K4 and K5 are 9 bits, read as the first cycle's result is.
+	if (which == 1 && sel == 7) return x9(v);
+	if (which == 2 && sel == 15) return s9(v);
 	if (afterFirst && (sel == 0 || (which == 2 && sel == 7))) return which == 2 ? s9(v) : x9(v);
 	return e8(v);
 }
@@ -384,6 +403,18 @@ void cycle(int which, bool first, bool afterFirst) {
 	              (alpha8(aa, false, afterFirst) - alpha8(ab, false, afterFirst)) * alpha8(am, true, afterFirst)) +
 	         vec4(rgb8(3, d, afterFirst), alpha8(ad, false, afterFirst)) * 256.0 + 128.0;
 	combined = first ? mod(floor(t / 256.0), 512.0) / 255.0 : clamp9(floor(t / 256.0)) / 255.0;
+}
+
+// Chroma keying (rdp.c keyPixel): how near the last cycle's result is to the key, which becomes the alpha,
+// and its A input, which becomes the color.
+float chromaKey(bool afterFirst, out vec3 first) {
+	uint hi = keyWord(0), lo = keyWord(1);
+	first = rgb8(0, int((hi >> 5) & 15u), afterFirst);
+	vec3 b = rgb8(1, int((lo >> 24) & 15u), afterFirst), scale = rgb8(2, int(hi & 31u), afterFirst), d = rgb8(3, int((lo >> 6) & 7u), afterFirst);
+	ivec3 distance = (ivec3((first - b) * scale + d * 256.0 + 128.0) << 15) >> 15;
+	distance = mix(distance, mix(-distance, 16 - distance, equal(distance & 15, ivec3(8))), greaterThan(distance, ivec3(0))) + (ivec3(u.keyWidth.rgb) << 4);
+	first = clamp(first, 0.0, 255.0) / 255.0;
+	return float(clamp(min(distance.x, min(distance.y, distance.z)), 0, 255)) / 255.0;
 }
 
 // The blender's inputs for a cycle's selections (P | A << 2 | M << 4 | B << 6). P and M pick the pixel,
@@ -606,23 +637,41 @@ void main() {
 #endif
 	lodFrac = 0.0;
 	tex0 = vec4(0.0), tex1 = vec4(0.0);
+	// The next pixel's texel 0, which the last cycle reads as texel 1.
+	bool next = (lod & 0x20000u) != 0u;
+	vec4 nextTex = vec4(0.0);
 	if ((modes & 8u) != 0u) {
-		vec2 stf = vec2(0.0);
-		ivec2 st;
+		vec2 stf = vec2(0.0), nextStf = vec2(0.0);
+		ivec2 st, nextSt = ivec2(0);
 		if (FLE) {
-			stf = texCoordFloat();
+			stf = texCoordFloat(0);
 			st = ivec2(clamp(floor(stf + 0.01), -65536.0, 65535.0));
 		} else if (SIMPLE) {
-			st = texCoordSimple();
+			st = texCoordSimple(0);
 		} else {
-			st = texCoord();
+			st = texCoord(0);
+		}
+		if (next) {
+			// (one of the RDP's pixels, at any resolution)
+			int ahead = u.scale * rowStep();
+			if (FLE) {
+				nextStf = texCoordFloat(ahead);
+				nextSt = ivec2(clamp(floor(nextStf + 0.01), -65536.0, 65535.0));
+			} else if (SIMPLE) {
+				nextSt = texCoordSimple(ahead);
+			} else {
+				nextSt = texCoord(ahead);
+			}
 		}
 		// rdp.c levelOfDetail's texel step to the next pixel and line. This comes before a pixel without
 		// samples is discarded, because its neighbours take their steps from it too.
 		int l = 0;
 		if ((lod & 1u) != 0u) {
 			vec2 fst = vec2(st);
-			l = int(max(max(abs(dFdx(fst.x)), abs(dFdx(fst.y))), max(abs(dFdy(fst.x)), abs(dFdy(fst.y)))));
+			// (a step backwards counts as its complement)
+			vec4 d = vec4(dFdx(fst) * float(rowStep()), dFdy(fst));
+			d = max(d, -1.0 - d);
+			l = int(max(max(d.x, d.y), max(d.z, d.w)));
 		}
 		if (none) discard;
 		int maxLevel = int(lod >> 4) & 7, minLevel = int(lod >> 8) & 31;
@@ -632,9 +681,11 @@ void main() {
 			if (FLE) {
 				tex0 = sampleFast(uTex0, u.tile[0], u.tile[1], u.tile[2], u.image[0], stf, st);
 				tex1 = cycleType == 1 ? sampleFast(uTex1, u.tile[3], u.tile[4], u.tile[5], u.image[1], stf, st) : tex0;
+				if (next) nextTex = sampleFast(uTex0, u.tile[0], u.tile[1], u.tile[2], u.image[0], nextStf, nextSt);
 			} else {
 				tex0 = sampleTile(uTex0, u.tile[0], u.tile[1], u.tile[2], u.image[0], st);
 				tex1 = cycleType == 1 ? sampleTile(uTex1, u.tile[3], u.tile[4], u.tile[5], u.image[1], st) : tex0;
+				if (next) nextTex = sampleTile(uTex0, u.tile[0], u.tile[1], u.tile[2], u.image[0], nextSt);
 			}
 		}
 		if ((lod & 1u) != 0u) {
@@ -658,12 +709,14 @@ void main() {
 				}
 				tex0 = sampleLevel(t1, levels, st);
 				tex1 = sampleLevel(t2, levels, st);
+				if (next) nextTex = sampleLevel(t1, levels, nextSt);
 			}
 		}
 	}
 	if (none) discard;
 	// The first cycle's alpha, for two-cycle mode's alpha compare.
-	float firstAlpha = 0.0;
+	float firstAlpha = 0.0, keyAlpha = 0.0;
+	bool keyed = (lod & 0x10000u) != 0u;
 	if (cycleType == 2) {
 		// Copy mode takes the texel as it is.
 		combined = tex0;
@@ -671,18 +724,23 @@ void main() {
 		if (cycleType == 1) {
 			cycle(0, true, false);
 			firstAlpha = combined.a;
-			// The second cycle sees the pipelined texels, with texel 1 as texel 0 and texel 0 as texel 1
-			// (rdp.c's shadePixel).
+			// The second cycle sees the pipelined texels, with texel 1 as texel 0 and the next pixel's texel
+			// 0 as texel 1 (rdp.c's combinePixel).
 			vec4 swapped = tex0;
 			tex0 = tex1;
 			tex1 = swapped;
 		}
+		if (next) tex1 = nextTex;
+		vec3 keyColor = vec3(0.0);
+		if (keyed) keyAlpha = chromaKey(cycleType == 1, keyColor);
 		cycle(1, false, cycleType == 1);
+		if (keyed) combined.rgb = keyColor;
 	}
 	if (!coverOn) {
 		// With coverage times alpha, a pixel with no coverage left is dropped. With alpha as coverage,
 		// alpha is full inside the primitive.
 		if ((modes & 0x4000000u) != 0u && combined.a < 0.125) discard;
+		if (keyed) combined.a = keyAlpha;
 		if ((modes & 0x8000000u) != 0u) combined.a = 1.0;
 	}
 	// The alpha compare. Copy mode drops texels with no alpha, and the other modes drop pixels below the
@@ -715,7 +773,7 @@ void main() {
 			scaled = floor((alpha * float(cvg) + 4.0) * 0.125);
 			cvg = int(scaled) >> 5;
 		}
-		alpha = clamp(alphaCvg ? scaled : alpha + float(ad), 0.0, 255.0);
+		alpha = clamp(alphaCvg ? scaled : keyed ? e8(keyAlpha) : alpha + float(ad), 0.0, 255.0);
 		float shadeA = min(e8(shade.a) + float(ad), 255.0);
 		if ((modes & 4u) != 0u) {
 			// Two-cycle mode compares the first cycle's alpha, the same way.
@@ -747,7 +805,7 @@ void main() {
 		int z = 0, dzEnc = 0;
 		if ((zFlags & 3u) != 0u) {
 			z = pixelDepth(sampleAt);
-			dzEnc = dzEncode(int(vSeq.y));
+			dzEnc = dzEncode(slopeOf());
 		}
 		if ((zFlags & 1u) != 0u) {
 			int stored = int(subpassLoad(words).x), word = stored & 0xFFFF;
@@ -764,7 +822,7 @@ void main() {
 					dzMem = 0xFFFF;
 				}
 			}
-			int dzNew = highestBit((int(vSeq.y) | dzMem) & 0xFFFF), dzShifted = dzNew << 3;
+			int dzNew = highestBit((slopeOf() | dzMem) & 0xFFFF), dzShifted = dzNew << 3;
 			bool farther = coplanar || z + dzShifted >= oz, infront = z < oz, nearer = coplanar || z - dzShifted <= oz, isMax = oz == 0x3FFFF;
 			blend = forceBlend || (!overflow && aa && farther);
 			int zMode = int(zFlags >> 2u);

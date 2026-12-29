@@ -45,9 +45,12 @@ static size_t machineSize(void) {
 	return size;
 }
 
-size_t n64StateSize(const struct N64* n) {
-	uint32_t const ram = n ? n->ramSize : RDRAM_SIZE;
+static size_t stateSizeWith(uint32_t ram) {
 	return sizeof(struct StateHeader) + machineSize() + ram + ram / 8 + RDP_SAVED + hleStateSize() + audioHleStateSize();
+}
+
+size_t n64StateSize(const struct N64* n) {
+	return stateSizeWith(n ? n->ramSize : RDRAM_SIZE);
 }
 
 static void header(struct StateHeader* h, uint32_t has, uint32_t ram) {
@@ -261,6 +264,7 @@ bool n64StateSave(struct N64* n, void* data, size_t size, bool quick) {
 			s->a.v = s->b.v = s->m.v = s->d.v = NULL;
 			memset(s->alpha, 0, sizeof(s->alpha));
 		}
+		rdpKeyPut(rdp);
 	}
 	put(&at, rdp, RDP_SAVED);
 	free(rdp);
@@ -279,12 +283,16 @@ bool n64StateSave(struct N64* n, void* data, size_t size, bool quick) {
 
 bool n64StateLoad(struct N64* n, const void* data, size_t size, bool quick) {
 	struct StateHeader h, want;
-	if (size < n64StateSize(n)) {
+	if (size < sizeof(h)) {
 		return false;
 	}
 	memcpy(&h, data, sizeof(h));
-	header(&want, h.has, n->ramSize);
-	if (memcmp(&h, &want, sizeof(h))) {
+	// The machine takes the state's memory, with the Expansion Pak or without.
+	if (h.ram != RDRAM_SIZE && h.ram != RDRAM_SIZE / 2) {
+		return false;
+	}
+	header(&want, h.has, h.ram);
+	if (memcmp(&h, &want, sizeof(h)) || size < stateSizeWith(h.ram)) {
 		return false;
 	}
 	// A state can come from a file or a netplay host: what it says the machine and the HLE renderer
@@ -331,7 +339,8 @@ bool n64StateLoad(struct N64* n, const void* data, size_t size, bool quick) {
 	n->rdpPending = keepGl && was->rdpPending;
 	n->pageFlags[RDRAM_SIZE >> 12] = 0xFF;
 	// The same TLB maps the same: the code for each address and the pages found stand.
-	bool const sameTlb = !memcmp(n->cpu.tlb, was->cpu.tlb, sizeof(n->cpu.tlb));
+	bool const sameRam = n->ramSize == was->ramSize;
+	bool const sameTlb = sameRam && !memcmp(n->cpu.tlb, was->cpu.tlb, sizeof(n->cpu.tlb));
 	n->blockGen = was->blockGen + !sameTlb;
 	n->codeGen = was->codeGen + 1;
 	n->useBlocks = was->useBlocks, n->useJit = was->useJit;
@@ -374,11 +383,15 @@ bool n64StateLoad(struct N64* n, const void* data, size_t size, bool quick) {
 	n->idle.enabled = was->idle.enabled;
 	n->catchingUp = false;
 	n->saveDirty = true;
-	n->vpageFillCount = was->vpageFillCount;
+	n->vpageFillCount = sameRam ? was->vpageFillCount : VPAGE_FILLED + 1;
 	free(was);
 	fpuHostRound(&n->cpu, (int) (n->cpu.fcr31 & 3));
 	if (!sameTlb) {
 		cpuTlbChanged(n);
+	}
+	// Compiled code checks addresses against the memory there was.
+	if (!sameRam) {
+		blocksFree(n);
 	}
 	// Code that differs in the state's RDRAM is compiled again (above the RDRAM the console has, the
 	// state's is zeros).

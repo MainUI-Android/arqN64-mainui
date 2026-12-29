@@ -29,6 +29,7 @@ layout(std140, set = 0, binding = 8) uniform Draw {
 	ivec4 tile[24];
 	ivec4 image[8];
 	ivec4 cover;
+	vec4 keyCenter, keyScale, keyWidth;
 } u;
 
 // MARK builds the mark program, which only needs the position because blit.frag reads none of the rest.
