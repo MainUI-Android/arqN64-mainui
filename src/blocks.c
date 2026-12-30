@@ -20,7 +20,13 @@ struct Block {
 	uint32_t vaddr;
 	uint32_t count;
 	uint32_t ops[BLOCK_MAX];
+	// For cpuPlainRun: what each instruction is, and whether it waits a cycle after the one before.
+	uint8_t kind[BLOCK_MAX], stall[BLOCK_MAX];
 };
+
+uint8_t cpuPlainKind(uint32_t op);
+bool cpuPlainStall(uint32_t before, uint32_t op);
+void cpuPlainRun(struct N64*, const uint32_t* ops, const uint8_t* kinds, const uint8_t* stalls, uint32_t count);
 
 // Jumps and branches, whose delay slot ends a block.
 static bool isBranch(uint32_t op) {
@@ -272,6 +278,12 @@ static struct Block* compile(struct N64* n, uint32_t vaddr, uint32_t paddr) {
 		// Code too long for one block is compiled as a shorter block; when even a short one doesn't
 		// fit, the code arena is full: start it again, and run this instruction on its own.
 		while (!(b->code = jitCompile(n, b->ops, count, vaddr, paddr))) {
+			if (!n->jitArena) {
+				// The system gives no memory for code, and never will: blocks without it from here on.
+				n->useJit = false;
+				free(b);
+				return compile(n, vaddr, paddr);
+			}
 			if (count <= 8) {
 				free(b);
 				blocksFree(n);
@@ -281,6 +293,10 @@ static struct Block* compile(struct N64* n, uint32_t vaddr, uint32_t paddr) {
 			count += isBranch(b->ops[count - 1]);
 		}
 		b->count = count;
+	}
+	for (uint32_t i = 0; i < b->count && !b->code; ++i) {
+		b->kind[i] = cpuPlainKind(b->ops[i]);
+		b->stall[i] = i && cpuPlainStall(b->ops[i - 1], b->ops[i]);
 	}
 	if (b->code) {
 		perfMapAdd(b->code, n->jitUsed - before, "n64", vaddr);
@@ -293,6 +309,8 @@ static void jitRun(struct N64* n, void* code) {
 		jitUnlink(n);
 	}
 	if (cpuJitReady(n)) {
+		// FLE counts no load cycles, and its code leaves no marks for them.
+		n->cpu.loadMark = n->fast && n->fle ? 0 : n->cpu.loadMark;
 		n->jitEnter(n, code);
 	} else {
 		cpuStep(n);
@@ -608,6 +626,10 @@ void blocksRun(struct N64* n) {
 				*je = (struct JitEntry) { v, jitTag(n, v), b->code };
 			}
 			jitRun(n, b->code);
+			continue;
+		}
+		if (n->fast && c->nextPc == c->pc + 4 && !c->stall && cpuJitReady(n) && n->cycles < n->jitLimit) {
+			cpuPlainRun(n, b->ops, b->kind, b->stall, b->count);
 			continue;
 		}
 		uint64_t pc = c->pc;

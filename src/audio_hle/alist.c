@@ -53,17 +53,17 @@ static void swap(int16_t **a, int16_t **b)
 
 static int16_t* sample(struct hle_t* hle, unsigned pos)
 {
-    return (int16_t*)hle->alist_buffer + ((pos ^ S) & 0xfff);
+    return (int16_t*)alist_dmem(hle) + ((pos ^ S) & 0xfff);
 }
 
 static uint8_t* alist_u8(struct hle_t* hle, uint16_t dmem)
 {
-    return (uint8_t*)(hle->alist_buffer + ((dmem ^ S8) & 0xfff));
+    return (uint8_t*)(alist_dmem(hle) + ((dmem ^ S8) & 0xfff));
 }
 
 static int16_t* alist_s16(struct hle_t* hle, uint16_t dmem)
 {
-    return (int16_t*)(hle->alist_buffer + ((dmem ^ S16) & 0xfff));
+    return (int16_t*)(alist_dmem(hle) + ((dmem ^ S16) & 0xfff));
 }
 
 
@@ -200,7 +200,7 @@ void alist_load(struct hle_t* hle, uint16_t dmem, uint32_t address, uint16_t cou
     dmem    &= ~3;
     address &= ~7;
     count = align(count, 8);
-    dram_to_buffer(hle, hle->alist_buffer, dmem, address, count);
+    dram_to_buffer(hle, alist_dmem(hle), dmem, address, count);
 }
 
 void alist_save(struct hle_t* hle, uint16_t dmem, uint32_t address, uint16_t count)
@@ -209,13 +209,13 @@ void alist_save(struct hle_t* hle, uint16_t dmem, uint32_t address, uint16_t cou
     dmem    &= ~3;
     address &= ~7;
     count = align(count, 8);
-    buffer_to_dram(hle, address, hle->alist_buffer, dmem, count);
+    buffer_to_dram(hle, address, alist_dmem(hle), dmem, count);
 }
 
 void alist_move(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16_t count)
 {
     /* arqN64: when both addresses sit at the same place in their words, move the bytes between the first
-     * and last whole words in one go. A word's bytes are reversed in alist_buffer, but whole words keep
+     * and last whole words in one go. A word's bytes are reversed in DMEM here, but whole words keep
      * their places, so this gives the same result as the byte-by-byte copy. That holds unless the copy
      * runs into what it already wrote (the destination starts after the source, inside it) or DMEM's end
      * wraps it. */
@@ -226,7 +226,7 @@ void alist_move(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16_t coun
             --count;
         }
         const uint16_t words = count & ~3;
-        memmove(hle->alist_buffer + dmemo, hle->alist_buffer + dmemi, words);
+        memmove(alist_dmem(hle) + dmemo, alist_dmem(hle) + dmemi, words);
         dmemo += words;
         dmemi += words;
         count -= words;
@@ -251,10 +251,10 @@ void alist_repeat64(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint8_t c
 {
     uint16_t buffer[64];
 
-    memcpy(buffer, hle->alist_buffer + dmemi, 128);
+    memcpy(buffer, alist_dmem(hle) + dmemi, 128);
 
     while(count != 0) {
-        memcpy(hle->alist_buffer + dmemo, buffer, 128);
+        memcpy(alist_dmem(hle) + dmemo, buffer, 128);
         dmemo += 128;
         --count;
     }
@@ -270,7 +270,7 @@ void alist_copy_blocks(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16
 
         do
         {
-            memcpy(hle->alist_buffer + dmemo, hle->alist_buffer + dmemi, 0x20);
+            memmove(alist_dmem(hle) + dmemo, alist_dmem(hle) + dmemi, 0x20);
             bytes_left -= 0x20;
 
             dmemi += 0x20;
@@ -284,9 +284,9 @@ void alist_copy_blocks(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16
 
 void alist_interleave(struct hle_t* hle, uint16_t dmemo, uint16_t left, uint16_t right, uint16_t count)
 {
-    uint16_t       *dst  = (uint16_t*)(hle->alist_buffer + dmemo);
-    const uint16_t *srcL = (uint16_t*)(hle->alist_buffer + left);
-    const uint16_t *srcR = (uint16_t*)(hle->alist_buffer + right);
+    uint16_t       *dst  = (uint16_t*)(alist_dmem(hle) + dmemo);
+    const uint16_t *srcL = (uint16_t*)(alist_dmem(hle) + left);
+    const uint16_t *srcR = (uint16_t*)(alist_dmem(hle) + right);
 
     count >>= 2;
 
@@ -325,11 +325,11 @@ void alist_envmix_exp(
         const int32_t *rate,
         uint32_t address)
 {
-    const int16_t* const in = (int16_t*)(hle->alist_buffer + dmemi);
-    int16_t* const dl = (int16_t*)(hle->alist_buffer + dmem_dl);
-    int16_t* const dr = (int16_t*)(hle->alist_buffer + dmem_dr);
-    int16_t* const wl = (int16_t*)(hle->alist_buffer + dmem_wl);
-    int16_t* const wr = (int16_t*)(hle->alist_buffer + dmem_wr);
+    const int16_t* const in = (int16_t*)(alist_dmem(hle) + dmemi);
+    int16_t* const dl = (int16_t*)(alist_dmem(hle) + dmem_dl);
+    int16_t* const dr = (int16_t*)(alist_dmem(hle) + dmem_dr);
+    int16_t* const wl = (int16_t*)(alist_dmem(hle) + dmem_wl);
+    int16_t* const wr = (int16_t*)(alist_dmem(hle) + dmem_wr);
 
     struct ramp_t ramps[2];
     int32_t exp_seq[2];
@@ -432,11 +432,11 @@ void alist_envmix_1dc8138c(
     unsigned k;
     size_t n = (aux) ? 4 : 2;
 
-    const int16_t* const in = (int16_t*)(hle->alist_buffer + dmemi);
-    int16_t* const dl = (int16_t*)(hle->alist_buffer + dmem_dl);
-    int16_t* const dr = (int16_t*)(hle->alist_buffer + dmem_dr);
-    int16_t* const wl = (int16_t*)(hle->alist_buffer + dmem_wl);
-    int16_t* const wr = (int16_t*)(hle->alist_buffer + dmem_wr);
+    const int16_t* const in = (int16_t*)(alist_dmem(hle) + dmemi);
+    int16_t* const dl = (int16_t*)(alist_dmem(hle) + dmem_dl);
+    int16_t* const dr = (int16_t*)(alist_dmem(hle) + dmem_dr);
+    int16_t* const wl = (int16_t*)(alist_dmem(hle) + dmem_wl);
+    int16_t* const wr = (int16_t*)(alist_dmem(hle) + dmem_wr);
 
     struct ramp_t ramps[2];
     short save_buffer[40] = { 0 };
@@ -511,11 +511,11 @@ void alist_envmix_lin(
     struct ramp_t ramps[2];
     int16_t save_buffer[40] = { 0 };
 
-    const int16_t * const in = (int16_t*)(hle->alist_buffer + dmemi);
-    int16_t* const dl = (int16_t*)(hle->alist_buffer + dmem_dl);
-    int16_t* const dr = (int16_t*)(hle->alist_buffer + dmem_dr);
-    int16_t* const wl = (int16_t*)(hle->alist_buffer + dmem_wl);
-    int16_t* const wr = (int16_t*)(hle->alist_buffer + dmem_wr);
+    const int16_t * const in = (int16_t*)(alist_dmem(hle) + dmemi);
+    int16_t* const dl = (int16_t*)(alist_dmem(hle) + dmem_dl);
+    int16_t* const dr = (int16_t*)(alist_dmem(hle) + dmem_dr);
+    int16_t* const wl = (int16_t*)(alist_dmem(hle) + dmem_wl);
+    int16_t* const wr = (int16_t*)(alist_dmem(hle) + dmem_wr);
 
     dram_load_swapped16(hle, save_buffer, address, 40);
     if (init) {
@@ -600,11 +600,11 @@ void alist_envmix_nead(
         uint16_t *env_steps,
         const int16_t *xors)
 {
-    int16_t *in = (int16_t*)(hle->alist_buffer + dmemi);
-    int16_t *dl = (int16_t*)(hle->alist_buffer + dmem_dl);
-    int16_t *dr = (int16_t*)(hle->alist_buffer + dmem_dr);
-    int16_t *wl = (int16_t*)(hle->alist_buffer + dmem_wl);
-    int16_t *wr = (int16_t*)(hle->alist_buffer + dmem_wr);
+    int16_t *in = (int16_t*)(alist_dmem(hle) + dmemi);
+    int16_t *dl = (int16_t*)(alist_dmem(hle) + dmem_dl);
+    int16_t *dr = (int16_t*)(alist_dmem(hle) + dmem_dr);
+    int16_t *wl = (int16_t*)(alist_dmem(hle) + dmem_wl);
+    int16_t *wr = (int16_t*)(alist_dmem(hle) + dmem_wr);
 
     /* make sure count is a multiple of 8 */
     count = align(count, 8);
@@ -684,8 +684,8 @@ void alist_envmix_nead(
 
 void alist_mix(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16_t count, int16_t gain)
 {
-    int16_t       *dst = (int16_t*)(hle->alist_buffer + dmemo);
-    const int16_t *src = (int16_t*)(hle->alist_buffer + dmemi);
+    int16_t       *dst = (int16_t*)(alist_dmem(hle) + dmemo);
+    const int16_t *src = (int16_t*)(alist_dmem(hle) + dmemi);
 
     count >>= 1;
 
@@ -700,7 +700,7 @@ void alist_mix(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16_t count
 
 void alist_multQ44(struct hle_t* hle, uint16_t dmem, uint16_t count, int8_t gain)
 {
-    int16_t *dst = (int16_t*)(hle->alist_buffer + dmem);
+    int16_t *dst = (int16_t*)(alist_dmem(hle) + dmem);
 
     count >>= 1;
 
@@ -714,8 +714,8 @@ void alist_multQ44(struct hle_t* hle, uint16_t dmem, uint16_t count, int8_t gain
 
 void alist_add(struct hle_t* hle, uint16_t dmemo, uint16_t dmemi, uint16_t count)
 {
-    int16_t       *dst = (int16_t*)(hle->alist_buffer + dmemo);
-    const int16_t *src = (int16_t*)(hle->alist_buffer + dmemi);
+    int16_t       *dst = (int16_t*)(alist_dmem(hle) + dmemo);
+    const int16_t *src = (int16_t*)(alist_dmem(hle) + dmemi);
 
     count >>= 1;
 
@@ -784,7 +784,7 @@ void alist_resample(
         alist_resample_load(hle, address, ipos, &pitch_accu);
 
 #if defined(__ARM_NEON)
-    /* arqN64: four outputs at a time, when every sample read and written is inside alist_buffer (its
+    /* arqN64: four outputs at a time, when every sample read and written is inside DMEM (its
      * 2048 halfwords, below sample()'s 0xfff wrap) and no output lands on an input. For each output, load
      * the eight halfwords at its even position and pick its four samples in order. The pick depends on
      * whether the position is odd or even, and swaps the halves of each word. Multiply them by the
@@ -805,7 +805,7 @@ void alist_resample(
                 { 2, 3, 0, 1, 6, 7, 4, 5, 2, 3, 0, 1, 6, 7, 4, 5 },
                 { 0, 1, 6, 7, 4, 5, 10, 11, 0, 1, 6, 7, 4, 5, 10, 11 } };
             const uint8x16_t picks[2] = { vld1q_u8(pick[0]), vld1q_u8(pick[1]) };
-            int16_t* const buf = (int16_t*)hle->alist_buffer;
+            int16_t* const buf = (int16_t*)alist_dmem(hle);
             while (count >= 4) {
                 int32x4_t p[4];
                 int16_t out[4];
@@ -963,8 +963,8 @@ void alist_adpcm(
         /* arqN64: store a word-aligned frame that doesn't wrap at DMEM's end in one go, swapping each
          * word's halves. */
         if (!(dmemo & 3) && dmemo <= 0x1000 - 32) {
-            vst1q_s16((int16_t*)(hle->alist_buffer + dmemo), vrev32q_s16(vld1q_s16(last_frame)));
-            vst1q_s16((int16_t*)(hle->alist_buffer + dmemo + 16), vrev32q_s16(vld1q_s16(last_frame + 8)));
+            vst1q_s16((int16_t*)(alist_dmem(hle) + dmemo), vrev32q_s16(vld1q_s16(last_frame)));
+            vst1q_s16((int16_t*)(alist_dmem(hle) + dmemo + 16), vrev32q_s16(vld1q_s16(last_frame + 8)));
             dmemo += 32;
         } else
 #endif
@@ -989,6 +989,10 @@ void alist_filter(
     int16_t outbuff[0x3c0];
     int16_t *outp = outbuff;
 
+    /* arqN64: no longer than outbuff, whatever the list says */
+    if (count > sizeof(outbuff))
+        count = sizeof(outbuff);
+
     /* arqN64: the tables and the last input as mupen64plus's word-swapped DRAM has them, halfword k
      * being k ^ 1. */
     int16_t lutt6[8], lutt5[8], last[8];
@@ -999,7 +1003,7 @@ void alist_filter(
     }
 
     int16_t* in1 = last;
-    int16_t* in2 = (int16_t*)(hle->alist_buffer + dmem);
+    int16_t* in2 = (int16_t*)(alist_dmem(hle) + dmem);
 
 
     for (x = 0; x < 8; ++x) {
@@ -1128,7 +1132,7 @@ void alist_filter(
 
     for (x = 0; x < 8; ++x)
         dram_w16(hle, address + 2 * (x ^ 1), (uint16_t)in2[x - 8]);
-    memcpy(hle->alist_buffer + dmem, outbuff, count);
+    memcpy(alist_dmem(hle) + dmem, outbuff, count);
 }
 
 void alist_polef(
@@ -1141,7 +1145,7 @@ void alist_polef(
         int16_t* table,
         uint32_t address)
 {
-    int16_t *dst = (int16_t*)(hle->alist_buffer + dmemo);
+    int16_t *dst = (int16_t*)(alist_dmem(hle) + dmemo);
 
     const int16_t* const h1 = table;
           int16_t* const h2 = table + 8;
@@ -1198,7 +1202,7 @@ void alist_iirf(
         int16_t* table,
         uint32_t address)
 {
-    int16_t *dst = (int16_t*)(hle->alist_buffer + dmemo);
+    int16_t *dst = (int16_t*)(alist_dmem(hle) + dmemo);
     int32_t i, prev;
     int16_t frame[8];
     int16_t ibuf[4];
@@ -1251,7 +1255,7 @@ void alist_iirf(
 void alist_overload(struct hle_t* hle, uint16_t dmem, int16_t count, int16_t gain, uint16_t attenuation)
 {
     int16_t accu;
-    int16_t * sample = (int16_t*)(hle->alist_buffer + dmem);
+    int16_t * sample = (int16_t*)(alist_dmem(hle) + dmem);
 
     while (count != 0)
     {

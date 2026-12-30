@@ -22,6 +22,7 @@
 #ifndef HLE_INTERNAL_H
 #define HLE_INTERNAL_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "ucodes.h"
@@ -48,7 +49,7 @@ struct hle_t
 
     uint8_t dmem_buffer[0x1000];
 
-    /* alist.c */
+    /* alist.c: the lists' DMEM between tasks (alist_dmem has it during one) */
     uint8_t alist_buffer[0x1000];
 
     /* alist_audio.c */
@@ -63,6 +64,25 @@ struct hle_t
     /* mp3.c */
     uint8_t  mp3_buffer[0x1000];
 };
+
+/* arqN64: what audioHle allocates. A list's commands give DMEM addresses and lengths of 16 bits, which the
+ * routines don't check, and one that a game's bug or a cheat has scrambled can reach far past DMEM's 4 KB. So
+ * the lists run in a copy with room around it for any address with any length: up to 0xffff, and 0x20000 bytes
+ * from there (alist_interleave's output, twice its count), or 16 bytes before 0 (alist_filter with no length). It's
+ * outside struct hle_t, which save states hold. */
+enum { ALIST_BEFORE = 0x40, ALIST_ROOM = 0x30100 };
+
+struct hle_room_t
+{
+    struct hle_t hle;
+    uint8_t before[ALIST_BEFORE] __attribute__((aligned(16)));
+    uint8_t dmem[ALIST_ROOM];
+};
+
+static inline uint8_t* alist_dmem(struct hle_t* hle)
+{
+    return (uint8_t*)hle + offsetof(struct hle_room_t, dmem);
+}
 
 /* some mips interface interrupt flags */
 #define MI_INTR_SP                  0x1

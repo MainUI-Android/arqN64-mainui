@@ -458,6 +458,22 @@ int main(int argc, char** argv) {
 		struct timespec fieldFrom, fieldTo;
 		clock_gettime(CLOCK_MONOTONIC, &fieldFrom);
 		n64RunField(n);
+		// N64GPULOSE=n: the GPU is lost at the nth submit or wait from field 300 on, and again so many later
+		// with N64GPULOSE=n,m.
+		static const char* loseAt;
+		if (f == 300 && (loseAt = getenv("N64GPULOSE")) && n->glr) {
+			glrLoseAt(n->glr, atoi(loseAt));
+		}
+		if (n64GpuLost(n, true)) {
+			printf("frame %ld: the GPU was lost, %s\n", (long) f, n->gpuGone ? "drawing on the CPU" : "the renderer starts again");
+			loseAt = loseAt ? strchr(loseAt, ',') : NULL;
+			if (loseAt) {
+				rdpStartRenderers(n);
+				if (n->glr) {
+					glrLoseAt(n->glr, atoi(++loseAt));
+				}
+			}
+		}
 		clock_gettime(CLOCK_MONOTONIC, &fieldTo);
 		double const fieldMs = (fieldTo.tv_sec - fieldFrom.tv_sec) * 1e3 + (fieldTo.tv_nsec - fieldFrom.tv_nsec) / 1e6;
 		if (fieldMs > longestMs) {

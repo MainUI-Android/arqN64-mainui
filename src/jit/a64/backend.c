@@ -180,6 +180,9 @@ struct Slow {
 	int prevMark;
 	// Whether the next instruction in the block counts a load cycle after it.
 	bool nextStall;
+	// FLE: the cycles counted before it but not added yet, and those the fast path adds after it
+	// for these and itself (0 when added by then).
+	int before, later;
 };
 
 struct Miss {
@@ -1601,7 +1604,7 @@ static void emitHelper(struct Jit* j, uint32_t op, uint64_t pc, uint32_t paddr, 
 	struct Emitter* e = &j->e;
 	// The interpreter takes the load cycle (cpuLoadStall) from the mark before: the CPU's own at the
 	// block's start, else the previous instruction's.
-	if (prevMark >= 0) {
+	if (prevMark >= 0 && !j->fle) {
 		storeByte(e, CPU_OFF(loadMark), (unsigned) prevMark);
 	}
 	if (lineStart) {
@@ -1640,7 +1643,7 @@ static void emitHelper(struct Jit* j, uint32_t op, uint64_t pc, uint32_t paddr, 
 		aDp(e, A_SUBS | W64, ZR, LEFT, ZR, S_LSL, 0);
 		aBcond(e, C_LE, j->leave);
 	}
-	if (nextStall) {
+	if (nextStall && !j->fle) {
 		// An uncached load (its mark cleared) leaves no load cycle for the next instruction, which
 		// counts one.
 		aLdrb(e, 0, CPU, CPU_OFF(loadMark));
@@ -2127,7 +2130,10 @@ static uint8_t* fuseRun(struct Jit* j, const uint32_t* ops, uint32_t len, uint32
 		loadStallCheck(e, ops[0]);
 	}
 	aMovImm(e, 1, cycles);
-	aDp(e, A_SUB | W64, LEFT, LEFT, 1, S_LSL, 0);
+	// FLE counts them with the rest of the block's (pending), whichever way the run went.
+	if (!j->fle) {
+		aDp(e, A_SUB | W64, LEFT, LEFT, 1, S_LSL, 0);
+	}
 	uint8_t* done = aB(e, NULL);
 	for (int i = 0; i < sites; ++i) {
 		patchHere(e, out[i]);
@@ -2685,11 +2691,13 @@ void* jitCompile(struct N64* n, const uint32_t* ops, uint32_t count, uint32_t va
 			}
 			if (j->fle) {
 				// No load interlocks; the cycles go at the exits.
+				slow->before = pending;
 				pending += j->opCycles + j->extraCycles;
 				if (last || afterInside || j->interruptCheck || j->jumped || pending > 4000) {
 					aDpImm(e, A_SUBS_IMM | W64, LEFT, LEFT, (unsigned) pending);
 					pending = 0;
 				}
+				slow->later = pending;
 			} else {
 				if (prevMark >= 0) {
 					j->extraCycles += cpuLoadStall(op, (uint8_t) prevMark);
@@ -2739,6 +2747,10 @@ void* jitCompile(struct N64* n, const uint32_t* ops, uint32_t count, uint32_t va
 		memcpy(j->value, values, sizeof(values));
 		writeBack(j);
 		j->cu1Seen = j->frSeen = false;
+		if (pending) {
+			aDpImm(e, A_SUB_IMM | W64, LEFT, LEFT, (unsigned) pending);
+			pending = 0;
+		}
 		emitHelper(j, op, pc, p, delay, lineStart, last || inside || afterInside, prevMark, slow->nextStall);
 		if (inside || afterInside) {
 			break;
@@ -2918,8 +2930,14 @@ void* jitCompile(struct N64* n, const uint32_t* ops, uint32_t count, uint32_t va
 			// Everything is in memory now: nothing for the helper's I-cache check to write back from
 			// registers the rest of the block assigned.
 			cacheClear(&j->cache);
+			if (sl->before) {
+				aDpImm(e, A_SUB_IMM | W64, LEFT, LEFT, (unsigned) sl->before);
+			}
 			emitHelper(j, sl->op, sl->pc, sl->paddr, sl->delay, sl->lineStart, sl->last, sl->prevMark, sl->nextStall);
 			if (!sl->last) {
+				if (sl->later) {
+					aDpImm(e, A_ADD_IMM | W64, LEFT, LEFT, (unsigned) sl->later);
+				}
 				// The registers the fast path holds from here, as the interpreter left them.
 				for (int k = 0; k < POOL; ++k) {
 					if (sl->cache.guest[k] >= 0) {

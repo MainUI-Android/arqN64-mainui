@@ -612,7 +612,7 @@ unsigned retro_api_version(void) {
 }
 
 void retro_get_system_info(struct retro_system_info* info) {
-	*info = (struct retro_system_info) { "arqN64", "1.11", "n64|z64|v64|ndd", false, false };
+	*info = (struct retro_system_info) { "arqN64", "1.12", "n64|z64|v64|ndd", false, false };
 }
 
 void retro_get_system_av_info(struct retro_system_av_info* info) {
@@ -677,6 +677,11 @@ static uint8_t* readFile(const char* path, size_t* size) {
 }
 
 // A machine running the game loaded, from power-on.
+// Each controller's options. optionValue keeps the names it's given and tells them apart by where they are, so
+// they aren't put together in a buffer.
+static const char* const pakKeys[4] = { "arq_n64_pak1", "arq_n64_pak2", "arq_n64_pak3", "arq_n64_pak4" };
+static const char* const cardKeys[4] = { "arq_n64_pak1_card", "arq_n64_pak2_card", "arq_n64_pak3_card", "arq_n64_pak4_card" };
+
 // The Game Boy cartridges in Transfer Paks: the first .gb or .gbc in system/arqN64/TransferPak<port>,
 // and its save RAM as the .sav of the same name there.
 static char gbSavePath[4][4096];
@@ -687,10 +692,9 @@ static void transferPaksLoad(struct N64* n) {
 		return;
 	}
 	for (int port = 0; port < 4; ++port) {
-		char key[16], dir[4096];
-		snprintf(key, sizeof(key), "arq_n64_pak%d", port + 1);
+		char dir[4096];
 		gbSavePath[port][0] = 0;
-		if (!optionIs(environment, key, "transfer")) {
+		if (!optionIs(environment, pakKeys[port], "transfer")) {
 			continue;
 		}
 		snprintf(dir, sizeof(dir), "%s/arqN64/TransferPak%d", system, port + 1);
@@ -893,6 +897,7 @@ static void hwReset(void) {
 	glReady(hwProc);
 	// Start compiling the renderer's programs while the game boots, not at its first picture.
 	if (machine && hwReady) {
+		n64GpuBack(machine);
 		rdpStartRenderers(machine);
 	}
 }
@@ -929,6 +934,7 @@ static void vulkanReset(void) {
 	}
 	hwReady = true;
 	if (machine) {
+		n64GpuBack(machine);
 		rdpStartRenderers(machine);
 	}
 }
@@ -1557,6 +1563,19 @@ static void stick(int ix, int iy, bool gate, int* x, int* y) {
 	*x = (int) lround(dx * r * edge), *y = (int) lround(dy * r * edge);
 }
 
+// Run-ahead's states, taken every field, leave the GL renderer's pictures on the GPU. Netplay's don't: it goes
+// back several fields, where the GPU has drawn over them since, and compares its two sides' RDRAM.
+static bool quickState(void) {
+	int context = RETRO_SAVESTATE_CONTEXT_NORMAL;
+	return environment(RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT, &context) && context == RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_INSTANCE;
+}
+
+// Netplay's states: another machine's too, which may have the Expansion Pak where this one doesn't.
+static bool netplayState(void) {
+	int context = RETRO_SAVESTATE_CONTEXT_NORMAL;
+	return environment(RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT, &context) && context == RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY;
+}
+
 // Control Swap's hotkeys on player 1's controller. With Start or Select + D-pad, the D-pad is held back
 // from the game while that is held, and Start too: a short press alone reaches it as it's let go (for
 // two fields), a long one once it's held that long.
@@ -1564,8 +1583,23 @@ enum { START_LONG = 20, START_PULSE = 2 };
 static bool startCombo, selectCombo, selectHeld;
 static int startFields, startPulse;
 static bool startUsed;
+static struct {
+	int startFields, startPulse;
+	bool startUsed;
+} startAtState; // as it was at the last run-ahead state
+// Netplay with rollback saves a state before every field, and only then does the frontend say it's netplay:
+// so it is for the next second's fields.
+enum { NETPLAY_FIELDS = 60 };
+static int netplay;
 
 static void swapHotkeys(void) {
+	// Not in netplay: fields run again after a rollback would count twice here, and each side its own way.
+	if (netplay) {
+		startCombo = selectCombo = selectHeld = false;
+		startFields = startPulse = 0;
+		startUsed = false;
+		return;
+	}
 	startCombo = optionIs(environment, "arq_n64_swap_hotkeys", "start") || !optionValue(environment, "arq_n64_swap_hotkeys");
 	selectCombo = optionIs(environment, "arq_n64_swap_hotkeys", "select");
 	bool const start = startCombo && inputState(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START);
@@ -1636,7 +1670,8 @@ enum { HAND_BOTH, HAND_LEFT, HAND_RIGHT };
 static void readStick(unsigned port, unsigned index, int* x, int* y) {
 	*x = inputState(port, RETRO_DEVICE_ANALOG, index, RETRO_DEVICE_ID_ANALOG_X);
 	*y = inputState(port, RETRO_DEVICE_ANALOG, index, RETRO_DEVICE_ID_ANALOG_Y);
-	if (optionIs(environment, "arq_n64_stick_calibration", "enabled")) {
+	// What it has learned differs from one side of a netplay game to the other.
+	if (!netplay && optionIs(environment, "arq_n64_stick_calibration", "enabled")) {
 		stickCalibrate(port, index, x, y);
 	}
 }
@@ -1736,8 +1771,7 @@ static void readPorts(void) {
 		unsigned const from = !dual ? port : port < 2 ? 0 : port - 1;
 		unsigned const device = devices[from] & RETRO_DEVICE_MASK;
 		machine->plugged[port] = device == RETRO_DEVICE_MOUSE ? PLUG_MOUSE : device == RETRO_DEVICE_NONE ? PLUG_NONE : PLUG_CONTROLLER;
-		char key[16];
-		snprintf(key, sizeof(key), "arq_n64_pak%u", port + 1);
+		const char* const key = pakKeys[port];
 		machine->pak[port] = optionIs(environment, key, "rumble") ? PAK_RUMBLE : optionIs(environment, key, "transfer") ? PAK_TRANSFER :
 		                     optionIs(environment, key, "none") ? PAK_NONE : PAK_MEMORY;
 		int const hand = !dual || port > 1 ? HAND_BOTH : port ? HAND_RIGHT : HAND_LEFT;
@@ -1827,9 +1861,7 @@ static bool pakManagerAsked;
 static bool pakManager(bool shared) {
 	int cards[4];
 	for (int port = 0; port < 4; ++port) {
-		char key[24];
-		snprintf(key, sizeof(key), "arq_n64_pak%d_card", port + 1);
-		const char* value = optionValue(environment, key);
+		const char* value = optionValue(environment, cardKeys[port]);
 		cards[port] = value && value[0] >= '1' && value[0] <= '8' ? value[0] - '0' : 0;
 	}
 	paksPlug(machine, cards);
@@ -2010,6 +2042,7 @@ void retro_run(void) {
 		glrForget(machine);
 	}
 	inputPoll();
+	netplay -= netplay > 0;
 	if (pakManager(shared)) {
 		if (own) {
 			glesYield();
@@ -2049,6 +2082,13 @@ void retro_run(void) {
 	                     (!optionIs(environment, "arq_n64_vi_filters", "off") && machine->accuracy != ACCURACY_HLE && !machine->rdpGl);
 	cheatsApply(machine, &cheats);
 	n64RunField(machine);
+	// A lost GPU: the game goes on, on a context of the core's own made again, or without the GPU where it's the
+	// frontend's.
+	if (n64GpuLost(machine, !shared)) {
+		notify(!machine->gpuGone ? "The graphics driver stopped working: the renderer was started again"
+		       : own             ? "The graphics driver stopped working: drawing on the CPU from here"
+		                         : "The graphics driver stopped working: drawing on the CPU. If the picture stays frozen, restart the frontend");
+	}
 	int width = 0, height = 0;
 	// The GPU RDP's picture goes from the VI's texture to the frontend's framebuffer without passing through
 	// the CPU. So does the GL renderer's.
@@ -2088,20 +2128,6 @@ void retro_run(void) {
 	}
 }
 
-// Run-ahead and rollback states, taken many times a second, leave the GL renderer's pictures on the
-// GPU.
-static bool quickState(void) {
-	int context = RETRO_SAVESTATE_CONTEXT_NORMAL;
-	return environment(RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT, &context) &&
-	       (context == RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_INSTANCE || context == RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY);
-}
-
-// Netplay's states: another machine's too, which may have the Expansion Pak where this one doesn't.
-static bool netplayState(void) {
-	int context = RETRO_SAVESTATE_CONTEXT_NORMAL;
-	return environment(RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT, &context) && context == RETRO_SAVESTATE_CONTEXT_ROLLBACK_NETPLAY;
-}
-
 size_t retro_serialize_size(void) {
 	// With a cheat that fits the Expansion Pak on the first run, the size it will have. In netplay always
 	// that of a machine with it: a guest takes only a state of its own size.
@@ -2123,7 +2149,14 @@ bool retro_serialize(void* data, size_t size) {
 	if (own) {
 		glesResume();
 	}
-	bool saved = n64StateSave(machine, data, size, quickState());
+	bool const quick = quickState();
+	if (netplayState()) {
+		netplay = NETPLAY_FIELDS;
+	}
+	bool saved = n64StateSave(machine, data, size, quick);
+	if (quick) {
+		startAtState.startFields = startFields, startAtState.startPulse = startPulse, startAtState.startUsed = startUsed;
+	}
 	// Netplay compares its sides' whole states.
 	size_t const used = n64StateSize(machine);
 	if (saved && size > used && netplayState()) {
@@ -2143,7 +2176,18 @@ bool retro_unserialize(const void* data, size_t size) {
 	if (own) {
 		glesResume();
 	}
-	bool loaded = n64StateLoad(machine, data, size, quickState());
+	bool const quick = quickState();
+	if (netplayState()) {
+		netplay = NETPLAY_FIELDS;
+	}
+	bool loaded = n64StateLoad(machine, data, size, quick);
+	if (loaded && !quick && !netplayState()) {
+		paksLoaded(machine);
+	}
+	// Start's count goes back with the machine, so the fields run ahead don't count twice.
+	if (loaded && quick) {
+		startFields = startAtState.startFields, startPulse = startAtState.startPulse, startUsed = startAtState.startUsed;
+	}
 	if (own) {
 		glesYield();
 	}

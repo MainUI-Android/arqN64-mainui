@@ -284,7 +284,8 @@ vec4 sampleFast(sampler2D t, ivec4 a, ivec4 b, ivec4 c, ivec4 image, vec2 stf, i
 	if (c.w == 0 || TEX_FILTER == 2u) return sampleTile(t, a, b, c, image, st);
 	vec2 scale = vec2(a.x < 11 ? 1.0 / float(1 << a.x) : float(1 << (16 - a.x)), a.y < 11 ? 1.0 / float(1 << a.y) : float(1 << (16 - a.y)));
 	vec2 texel = (stf * scale - vec2(a.zw) * 8.0) / 32.0 + (c.z != 0 ? 0.5 : 0.001);
-	return texture(t, texel / vec2(image.xy));
+	// (the one level there is, so the GPU has none to work out)
+	return textureLod(t, texel / vec2(image.xy), 0.0);
 }
 
 // rdp.c's noise is a hash of the pixel (at the RDP's resolution), the primitive's number and what the
@@ -332,14 +333,15 @@ vec4 sampleLevel(int k, int levels, ivec2 st) {
 	return tileFilter(c0, levelTexel(k, ivec2(x4.y, y4.y)), levelTexel(k, ivec2(x4.z, y4.z)), levelTexel(k, ivec2(x4.w, y4.w)), f);
 }
 
-// The combiner's inputs for A (which is 0), B (1), the multiplier (2) and D (3).
+// The combiner's inputs for A (which is 0), B (1), the multiplier (2) and D (3). The colours are put
+// together from their parts, as in rdp.comp: read as .rgb there, some came out as 0 on an Arm driver.
 vec3 rgbIn(int which, int sel) {
-	if (sel == 0) return combined.rgb;
-	if (sel == 1) return tex0.rgb;
-	if (sel == 2) return tex1.rgb;
-	if (sel == 3) return u.prim.rgb;
-	if (sel == 4) return shade.rgb;
-	if (sel == 5) return u.env.rgb;
+	if (sel == 0) return vec3(combined.r, combined.g, combined.b);
+	if (sel == 1) return vec3(tex0.r, tex0.g, tex0.b);
+	if (sel == 2) return vec3(tex1.r, tex1.g, tex1.b);
+	if (sel == 3) return vec3(u.prim.r, u.prim.g, u.prim.b);
+	if (sel == 4) return vec3(shade.r, shade.g, shade.b);
+	if (sel == 5) return vec3(u.env.r, u.env.g, u.env.b);
 	if (which == 2) {
 		if (sel == 6) return u.keyScale.rgb;
 		if (sel == 7) return vec3(combined.a);

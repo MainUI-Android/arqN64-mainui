@@ -28,14 +28,17 @@ struct StateHeader {
 };
 
 // The parts of struct N64 left out, the running machine's kept: compiled code's tables, the HLE check's
-// counts (N64HLECHECK) and the RDP's test mode.
+// counts (N64HLECHECK), and the RDP's test mode and all after it.
 #define PART(first, last) { offsetof(struct N64, first), offsetof(struct N64, last) + sizeof(((struct N64*) 0)->last) }
 static const struct {
 	size_t from, to;
 } notSaved[] = { PART(checkCounts, checkLen), PART(blockPage, blockPage), PART(codeWords, codeWords),
 	             PART(jitTable, jitTable), PART(vpageFilled, vpageFilled), PART(rspTable, rspVariants),
-	             PART(spans, spans) };
+	             { offsetof(struct N64, spans), sizeof(struct N64) } };
 #define PARTS (sizeof(notSaved) / sizeof(*notSaved))
+
+// The sizes since 1.10's states: with other ones every state saved before is refused.
+_Static_assert(sizeof(void*) != 8 || (offsetof(struct N64, spans) == 1174816 && RDP_SAVED == 5216), "save states from earlier versions no longer load");
 
 static size_t machineSize(void) {
 	size_t size = sizeof(struct N64);
@@ -116,8 +119,9 @@ static bool machineFits(const uint8_t* machine, uint32_t ram) {
 // code's bookkeeping and the host's FPU mode differ from one machine (and CPU) to the next. compat
 // and fast stay: a load reads them. pollTried (a64's compiled poll loops) needs nothing back: a
 // block entered sets it anew; nor do jitLimit and jitFire (cpuJitReady sets them before compiled code
-// runs) and cachedAccess (each translation sets it), so the recompilers and the interpreter save the
-// same.
+// runs), cachedAccess (each translation sets it), and curPc and inDelay (set before anything that can
+// raise an exception; blocks set them only there, and which instructions those are depends on what is
+// compiled and mapped so far), so the recompilers and the interpreter save the same.
 static void blankRunning(uint8_t* machine) {
 	BLANK(rdram), BLANK(hidden), BLANK(rom), BLANK(romSize), BLANK(cheat.flash);
 	BLANK(rdp), BLANK(hle), BLANK(hleAudio), BLANK(isViewer);
@@ -139,7 +143,7 @@ static void blankRunning(uint8_t* machine) {
 	}
 	BLANK(unimplemented), BLANK(stats), BLANK(dd.ipl), BLANK(dd.disk), BLANK(dd.diskSize), BLANK(idle.enabled);
 	BLANK(catchingUp), BLANK(saveDirty), BLANK(cpu.mxcsr), BLANK(cpu.pollTried);
-	BLANK(jitLimit), BLANK(jitFire), BLANK(cpu.cachedAccess);
+	BLANK(jitLimit), BLANK(jitFire), BLANK(cpu.cachedAccess), BLANK(cpu.curPc), BLANK(cpu.inDelay);
 }
 
 // Copies size bytes from from (or zeros) to *at and moves on.
@@ -207,6 +211,10 @@ bool n64StateSave(struct N64* n, void* data, size_t size, bool quick) {
 	}
 	// What the renderers and the GPU drew goes to RDRAM first.
 	bool const keepGl = quick && n->glr;
+	struct GlrOwned* const owned = n->glr && !keepGl && n->rdpPending ? malloc(sizeof(*owned)) : NULL;
+	if (owned) {
+		glrOwned(n, owned);
+	}
 	if (!keepGl) {
 		rdpWait(n);
 	}
@@ -278,7 +286,30 @@ bool n64StateSave(struct N64* n, void* data, size_t size, bool quick) {
 	} else {
 		put(&at, NULL, audioHleStateSize());
 	}
+	if (owned) {
+		glrOwn(n, owned);
+		free(owned);
+	}
+	if (keepGl) {
+		glrQuickSaved(n);
+	}
 	return true;
+}
+
+// Builds between 1.11 and 1.12 saved eight bytes more in front of viProgram, and eight at the machine's end.
+// Their state without them, to be freed, or NULL.
+enum { EXTRA = 8 };
+static uint8_t* withoutExtra(const uint8_t* data, size_t size, struct StateHeader h) {
+	size_t const at = sizeof(h) + inMachine(offsetof(struct N64, viProgram)), end = sizeof(h) + machineSize();
+	uint8_t* const state = size > end + 2 * EXTRA ? malloc(size - 2 * EXTRA) : NULL;
+	if (state) {
+		h.machine -= EXTRA;
+		memcpy(state, data, at);
+		memcpy(state, &h, sizeof(h));
+		memcpy(state + at, data + at + EXTRA, end - at);
+		memcpy(state + end, data + end + 2 * EXTRA, size - 2 * EXTRA - end);
+	}
+	return state;
 }
 
 bool n64StateLoad(struct N64* n, const void* data, size_t size, bool quick) {
@@ -292,6 +323,12 @@ bool n64StateLoad(struct N64* n, const void* data, size_t size, bool quick) {
 		return false;
 	}
 	header(&want, h.has, h.ram);
+	if (h.machine == want.machine + EXTRA) {
+		uint8_t* const state = withoutExtra(data, size, h);
+		bool const loaded = state && n64StateLoad(n, state, size - 2 * EXTRA, quick);
+		free(state);
+		return loaded;
+	}
 	if (memcmp(&h, &want, sizeof(h)) || size < stateSizeWith(h.ram)) {
 		return false;
 	}
@@ -310,8 +347,18 @@ bool n64StateLoad(struct N64* n, const void* data, size_t size, bool quick) {
 		return false;
 	}
 	bool const keepGl = quick && n->glr;
+	struct GlrOwned* owned = n->glr && !keepGl && n->rdpPending && n->ramSize == h.ram ? malloc(sizeof(*owned) + h.ram / 8) : NULL;
+	if (owned) {
+		glrOwned(n, owned);
+	}
 	if (!keepGl) {
 		rdpWait(n);
+	}
+	if (owned) {
+		const uint8_t* const ramAt = machine + machineSize();
+		uint8_t* const packed = (uint8_t*) (owned + 1);
+		packHidden(packed, n->hidden, h.ram / 8);
+		glrOwnedSame(n, owned, ramAt, ramAt + h.ram, packed);
 	}
 	memcpy(was, n, sizeof(*was));
 	const uint8_t* at = (const uint8_t*) data + sizeof(h);
@@ -329,7 +376,12 @@ bool n64StateLoad(struct N64* n, const void* data, size_t size, bool quick) {
 	n->rdram = was->rdram, n->hidden = was->hidden, n->rom = was->rom, n->romSize = was->romSize;
 	n->cheat.flash = was->cheat.flash;
 	n->rdp = was->rdp, n->hle = was->hle, n->hleAudio = was->hleAudio, n->isViewer = was->isViewer;
-	n->hleCheck = was->hleCheck, n->gfxRsp = was->gfxRsp, n->hleShortTasks = was->hleShortTasks, n->fle = was->fle, n->slice = was->slice, n->accuracy = was->accuracy, n->compat = was->compat, n->opCycles = was->opCycles, n->emulatorLike = was->emulatorLike, n->rspPlainTiming = was->rspPlainTiming, n->fast = was->fast;
+	n->hleCheck = was->hleCheck, n->gfxRsp = was->gfxRsp, n->hleShortTasks = was->hleShortTasks, n->fle = was->fle, n->slice = was->slice, n->accuracy = was->accuracy, n->compat = was->compat, n->emulatorLike = was->emulatorLike, n->rspPlainTiming = was->rspPlainTiming;
+	// Fast's CPU has the caches' timing for its first fields, then goes without: a state from before the change
+	// goes back to it, its caches as they were (n64RunField).
+	n->fast = n->accuracy == ACCURACY_HLE ? n->fast : was->fast;
+	bool const sameTiming = n->fast == was->fast;
+	n->opCycles = sameTiming ? was->opCycles : n->fast ? 2 : 1;
 	n->ocWantNum = was->ocWantNum, n->ocWantDen = was->ocWantDen;
 	// The GL renderer kept, its pages stay flagged for giving back what it drew.
 	for (uint32_t p = 0; p < (RDRAM_SIZE >> 12); ++p) {
@@ -393,6 +445,12 @@ bool n64StateLoad(struct N64* n, const void* data, size_t size, bool quick) {
 	if (!sameRam) {
 		blocksFree(n);
 	}
+	if (!sameTiming) {
+		blocksFree(n);
+		jitFree(n);
+		n->vpageFillCount = VPAGE_FILLED + 1;
+		cpuTlbChanged(n);
+	}
 	// Code that differs in the state's RDRAM is compiled again (above the RDRAM the console has, the
 	// state's is zeros).
 	static const uint8_t none[4096];
@@ -413,12 +471,27 @@ bool n64StateLoad(struct N64* n, const void* data, size_t size, bool quick) {
 	}
 	at += ram / 8;
 	rdpStateLoad(n, h.has & HAS_RDP ? (const struct RDP*) at : NULL, quick);
+	if (owned) {
+		glrOwnLoaded(n, owned);
+		free(owned);
+	}
+	if (keepGl) {
+		glrQuickLoaded(n);
+	}
 	at += RDP_SAVED;
-	if ((h.has & HAS_HLE) && (n->hle || (n->hle = calloc(1, hleSize())))) {
+	// A state from before the first list or sound task has neither: what a field that's gone back over made of
+	// them goes too.
+	if (!(h.has & HAS_HLE)) {
+		free(n->hle);
+		n->hle = NULL;
+	} else if (n->hle || (n->hle = calloc(1, hleSize()))) {
 		memcpy(n->hle, at, hleStateSize());
 	}
 	at += hleStateSize();
-	if ((h.has & HAS_AUDIO) && (n->hleAudio || (n->hleAudio = malloc(audioHleStateSize())))) {
+	if (!(h.has & HAS_AUDIO)) {
+		free(n->hleAudio);
+		n->hleAudio = NULL;
+	} else if (n->hleAudio || (n->hleAudio = audioHleNew())) {
 		memcpy(n->hleAudio, at, audioHleStateSize());
 	}
 	return true;

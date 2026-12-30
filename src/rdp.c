@@ -16,6 +16,45 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef __APPLE__
+// macOS has no pthread barriers: one of a mutex and a condition.
+typedef struct {
+	pthread_mutex_t lock;
+	pthread_cond_t arrived;
+	int count, waiting;
+	unsigned round;
+} pthread_barrier_t;
+
+static void pthread_barrier_init(pthread_barrier_t* b, const void* attr, int count) {
+	(void) attr;
+	pthread_mutex_init(&b->lock, NULL);
+	pthread_cond_init(&b->arrived, NULL);
+	b->count = count;
+	b->waiting = 0;
+	b->round = 0;
+}
+
+static void pthread_barrier_wait(pthread_barrier_t* b) {
+	pthread_mutex_lock(&b->lock);
+	unsigned const round = b->round;
+	if (++b->waiting == b->count) {
+		b->waiting = 0;
+		++b->round;
+		pthread_cond_broadcast(&b->arrived);
+	} else {
+		while (round == b->round) {
+			pthread_cond_wait(&b->arrived, &b->lock);
+		}
+	}
+	pthread_mutex_unlock(&b->lock);
+}
+
+static void pthread_barrier_destroy(pthread_barrier_t* b) {
+	pthread_cond_destroy(&b->arrived);
+	pthread_mutex_destroy(&b->lock);
+}
+#endif
+
 // Colors as four lanes: red, green, blue and alpha.
 typedef int32_t i4 __attribute__((vector_size(16)));
 

@@ -119,6 +119,9 @@ struct Slow {
 	int prevMark;
 	// Whether the next instruction in the block counts a load cycle after it.
 	bool nextStall;
+	// FLE: the cycles counted before it but not added yet, and those the fast path adds after it
+	// for these and itself (0 when added by then).
+	int before, later;
 };
 
 struct Miss {
@@ -1330,7 +1333,7 @@ static void emitHelper(struct Jit* j, uint32_t op, uint64_t pc, uint32_t paddr, 
 	struct Emitter* e = &j->e;
 	// The interpreter takes the load cycle (cpuLoadStall) from the mark before: the CPU's own at the
 	// block's start, else the previous instruction's.
-	if (prevMark >= 0) {
+	if (prevMark >= 0 && !j->fle) {
 		xStoreI(e, 1, CPU_AT(loadMark), prevMark);
 	}
 	if (lineStart) {
@@ -1364,7 +1367,7 @@ static void emitHelper(struct Jit* j, uint32_t op, uint64_t pc, uint32_t paddr, 
 		xAluRR(e, X_CMP, 8, R(R13), R14);
 		xJcc(e, CC_AE, j->leave);
 	}
-	if (nextStall) {
+	if (nextStall && !j->fle) {
 		// An uncached load (its mark cleared) leaves no load cycle for the next instruction, which
 		// counts one.
 		xAluI(e, X_CMP, 1, CPU_AT(loadMark), 0);
@@ -1879,6 +1882,9 @@ void jitFree(struct N64* n) {
 		n->jitArena = NULL;
 	}
 	n->jitUsed = SHARED_SIZE;
+	free(n->links);
+	n->links = NULL;
+	n->linkCount = n->linkCap = 0;
 }
 
 const bool jitBranchesInside = false;
@@ -2070,11 +2076,13 @@ void* jitCompile(struct N64* n, const uint32_t* ops, uint32_t count, uint32_t va
 			}
 			if (j->fle) {
 				// No load interlocks; the cycles go in at branches and exits.
+				slow->before = pending;
 				pending += j->opCycles + j->extraCycles;
 				if (last || delay || kind != PLAIN || j->interruptCheck || j->jumped || pending > 4000) {
 					xAluI(e, X_ADD, 8, R(R13), pending);
 					pending = 0;
 				}
+				slow->later = pending;
 			} else {
 				if (prevMark >= 0) {
 					j->extraCycles += cpuLoadStall(op, (uint8_t) prevMark);
@@ -2111,6 +2119,10 @@ void* jitCompile(struct N64* n, const uint32_t* ops, uint32_t count, uint32_t va
 		j->missCount = misses;
 		j->codeCheckCount = codeChecks;
 		j->mappedCount = mapped;
+		if (pending) {
+			xAluI(e, X_ADD, 8, R(R13), pending);
+			pending = 0;
+		}
 		emitHelper(j, op, pc, p, delay, lineStart, last, prevMark, slow->nextStall);
 		delay = branch;
 	}
@@ -2238,8 +2250,14 @@ void* jitCompile(struct N64* n, const uint32_t* ops, uint32_t count, uint32_t va
 		for (int k = 0; k < sl->sites; ++k) {
 			patchHere(e, sl->site[k]);
 		}
+		if (sl->before) {
+			xAluI(e, X_ADD, 8, R(R13), sl->before);
+		}
 		emitHelper(j, sl->op, sl->pc, sl->paddr, sl->delay, sl->lineStart, sl->last, sl->prevMark, sl->nextStall);
 		if (!sl->last) {
+			if (sl->later) {
+				xAluI(e, X_SUB, 8, R(R13), sl->later);
+			}
 			xJmp(e, sl->resume);
 		}
 	}

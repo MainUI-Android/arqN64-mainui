@@ -586,9 +586,11 @@ struct N64 {
 		} load[512];
 	} idle;
 
-	// The RDP's test mode and span buffer (rdp.c). Last, and not in save states: only test programs
-	// use it, and states keep their size.
+	// From here on not in save states, which keep their size (state.c): new fields that a state doesn't
+	// need go here. The RDP's test mode and span buffer (rdp.c), which only test programs use.
 	struct SpanBuffer spans;
+	// The times the GPU was lost under this machine, and whether it draws without one since (n64GpuLost).
+	int gpuLosses, gpuGone;
 };
 
 // n64.c
@@ -656,6 +658,12 @@ GfxDevice* n64GpuDevice(struct N64*);
 // Brings the GPU RDP's and the GPU VI's work back into RDRAM, destroys their objects and gives the
 // device back, for when its context goes away. They're made again on the next device.
 void n64GpuRelease(struct N64*);
+// Asked once a field: whether the GPU was lost (gfxLost: the driver reset it, or it hangs). What drew on it
+// is gone then, with what it hadn't brought back to RDRAM, and the game goes on: on a new device the first
+// time, if again (the host can make one), else on the CPU from then on (gpuGone).
+bool n64GpuLost(struct N64*, bool again);
+// The host has a new device after all: the GPU draws again, unless it was lost twice.
+void n64GpuBack(struct N64*);
 // With the GPU renderer, gets the VI's picture straight from the GPU when the GPU drew it last, with its
 // gamma but no VI filters. Returns the texture holding it (a gfx texture, row 0 first) and where the
 // picture's first pixel is in it.
@@ -938,8 +946,10 @@ size_t hleStateSize(void);
 void hleStateBlank(void* saved);
 bool hleStateFits(const void* saved);
 size_t hleSize(void);
-size_t audioHleStateSize(void);
+// The audio HLE's memory, more than what a state holds.
 struct hle_t;
+struct hle_t* audioHleNew(void);
+size_t audioHleStateSize(void);
 void audioHleStateGet(const struct hle_t*, void* out);
 size_t n64StateSize(const struct N64*);
 bool n64StateSave(struct N64*, void* data, size_t size, bool quick);

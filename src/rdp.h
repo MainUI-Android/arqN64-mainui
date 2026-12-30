@@ -143,8 +143,28 @@ void glrSkip(struct N64*, const uint64_t* w, int op);
 void glrQueueClear(struct N64*);
 // Brings what the GPU drew back to RDRAM.
 void glrSync(struct N64*);
+// Whether its device lost the GPU (no: no renderer).
+bool glrLost(const struct Glr*);
+// For tests: it does at its nth submit or wait from here on.
+void glrLoseAt(struct Glr*, int n);
 void glrStateLoaded(struct Glr*);
 void glrStateReplaced(struct Glr*);
+// The rows only the GPU has, noted before a full save state gives them to RDRAM and handed back to it after.
+enum { GLR_TARGETS = 8 };
+struct GlrOwned {
+	struct { int from, to, loaded, marked, packFrom, packTo; } rows[GLR_TARGETS];
+	uint8_t flags[RDRAM_SIZE >> 12];
+	bool pending;
+};
+// A quick state was saved; and one loaded, its RDRAM in place.
+void glrQuickSaved(struct N64*);
+void glrQuickLoaded(struct N64*);
+void glrOwned(struct N64*, struct GlrOwned*);
+void glrOwn(struct N64*, const struct GlrOwned*);
+// The same over loading one: those whose pixels it holds just as RDRAM does (hidden: its bits packed, 4 to a
+// byte, as packed has RDRAM's) stay the GPU's.
+void glrOwnedSame(struct N64*, struct GlrOwned*, const uint8_t* ram, const uint8_t* hidden, const uint8_t* packed);
+void glrOwnLoaded(struct N64*, const struct GlrOwned*);
 // Reads w by h pixels at x, y (in the RDP's resolution) from a picture glrPicture returned, at the scale
 // it was drawn at, row 0 first. Used by tests.
 bool glrRead(struct N64*, struct GfxTexture* picture, int x, int y, int w, int h, uint32_t* out);

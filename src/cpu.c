@@ -1210,6 +1210,13 @@ static bool store(struct N64* n, uint64_t vaddr, int size, uint64_t v) {
 		if (p < 0x04000000 && busRepeatWrite(n, p, size, v)) {
 			return true;
 		}
+	} else if (p < n->ramSize) {
+		// Without a data cache to hold it, a cached store writes RDRAM's bytes and leaves their 9th bits as
+		// they were, as compiled code's own stores do: which of the two a store takes depends on its page.
+		uint8_t bytes[8];
+		putBE(bytes, size, v);
+		busWriteLine(n, p, bytes, size);
+		return true;
 	}
 	switch (size) {
 	case 1:
@@ -2082,14 +2089,61 @@ static bool uncachedWord(struct N64* n, uint32_t op) {
 	return true;
 }
 
+// FLE: a load or store of RDRAM costs nothing more in compiled code and in cpuPlainRun, uncached or
+// not. One they leave to execute (a store over a word that held code, a page the GPU has) must cost
+// the same: which do depends on what ran before, and a state loaded would time them otherwise.
+struct FreeAccess {
+	uint64_t writesDone;
+	uint32_t openRow[8];
+	uint32_t vaddr, size;
+};
+
+static int accessSize(uint32_t op) {
+	switch (op >> 26) {
+	case 0x20: case 0x24: case 0x28: return 1;
+	case 0x21: case 0x25: case 0x29: return 2;
+	case 0x23: case 0x27: case 0x2B: case 0x31: case 0x39: return 4;
+	case 0x35: case 0x37: case 0x3D: case 0x3F: return 8;
+	}
+	return 0;
+}
+
+static bool freeBefore(const struct N64* n, uint32_t op, struct FreeAccess* a) {
+	int const size = n->fast && n->fle ? accessSize(op) : 0;
+	if (!size) {
+		return false;
+	}
+	a->writesDone = n->cpu.writesDone, a->size = (uint32_t) size, a->vaddr = (uint32_t) (n->cpu.gpr[RS] + IMM);
+	memcpy(a->openRow, n->cpu.openRow, sizeof(a->openRow));
+	return true;
+}
+
+// After execute: whether it was RDRAM's (a page of the TLB's is known by now), its timing undone.
+static bool freeAfter(struct N64* n, uint32_t op, const struct FreeAccess* a) {
+	struct CPU* c = &n->cpu;
+	bool const write = (op >> 26) & 8;
+	if ((a->vaddr & (a->size - 1)) || a->vaddr + n->vpages[(write ? VPAGES : 0) + (a->vaddr >> 12)] >= n->ramSize) {
+		return false;
+	}
+	c->writesDone = a->writesDone, c->stall = 0, c->loadMark = cpuLoadMark(op);
+	memcpy(c->openRow, a->openRow, sizeof(a->openRow));
+	return true;
+}
+
 bool cpuJitStep(struct N64* n, uint32_t op) {
 	struct CPU* c = &n->cpu;
 	uint64_t pc = c->pc;
 	uint32_t gen = n->blockGen, code = n->codeGen;
 	uint64_t const status = c->cop0[CP0_STATUS];
+	struct FreeAccess access;
+	bool const maybeFree = freeBefore(n, op, &access);
 	if (!uncachedWord(n, op)) {
 		execute(n, op);
 	}
+	if (maybeFree) {
+		freeAfter(n, op, &access);
+	}
+	c->loadMark = n->fast && n->fle ? 0 : c->loadMark;
 	c->gpr[0] = 0;
 	n->cycles += n->opCycles + c->stall;
 	c->stall = 0;
@@ -2173,3 +2227,5 @@ void cpuRun(struct N64* n) {
 		n->cpu.stall = 0;
 	} while (n->slice && n->cycles < n->eventAt);
 }
+
+#include "cpu_plain.inc"

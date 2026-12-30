@@ -23,6 +23,10 @@ void paksExport(struct N64* n, uint8_t* file);
 void paksPlug(struct N64* n, const int cards[4]);
 // After the game wrote to a pak: into the game's paks or the cards; changed cards to their files.
 void paksSync(struct N64* n);
+// After a state is loaded. Up to 1.11 every controller had player 1's card, so a state from there has that card's
+// contents in all of them. A pak that's the same as another's, where the two aren't the same card, isn't taken from
+// the state, or it would go over the card or the game's own pak that's in that port now.
+void paksLoaded(struct N64* n);
 // The manager screen for a field: buttons are RetroPad bits (1 << RETRO_DEVICE_ID_JOYPAD_*); draws
 // width x height pixels (0x00RRGGBB) into picture. False once it is closed.
 bool paksManager(struct N64* n, uint32_t buttons, uint32_t* picture, int* width, int* height);

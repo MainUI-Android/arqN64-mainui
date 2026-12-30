@@ -134,6 +134,26 @@ void paksSync(struct N64* n) {
 			if (plugged[port]) {
 				cardSave(plugged[port] - 1);
 			}
+			// Other ports with the same card see the change, or their old copies would go over it.
+			for (int other = 0; other < 4; ++other) {
+				if (other != port && source(other) == to) {
+					memcpy(n->paks[other], to, PAK_SIZE);
+				}
+			}
+		}
+	}
+}
+
+void paksLoaded(struct N64* n) {
+	bool same[4] = { false };
+	for (int port = 1; port < 4; ++port) {
+		for (int other = 0; other < 4; ++other) {
+			same[port] |= source(other) != source(port) && !memcmp(n->paks[other], n->paks[port], PAK_SIZE);
+		}
+	}
+	for (int port = 1; port < 4; ++port) {
+		if (same[port]) {
+			memcpy(n->paks[port], source(port), PAK_SIZE);
 		}
 	}
 }

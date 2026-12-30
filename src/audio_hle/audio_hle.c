@@ -159,7 +159,7 @@ static uint64_t audioHleRun(struct N64* n, uint8_t* dram)
     if (type != 1 && type != 2) {
         return 0;
     }
-    if (!n->hleAudio && !(n->hleAudio = calloc(1, sizeof(struct hle_t)))) {
+    if (!n->hleAudio && !(n->hleAudio = audioHleNew())) {
         return 0;
     }
     struct hle_t* hle = n->hleAudio;
@@ -175,7 +175,9 @@ static uint64_t audioHleRun(struct N64* n, uint8_t* dram)
     if (!run) {
         return 0;
     }
+    memcpy(alist_dmem(hle), hle->alist_buffer, sizeof(hle->alist_buffer));
     run(hle);
+    memcpy(hle->alist_buffer, alist_dmem(hle), sizeof(hle->alist_buffer));
     hle_written(hle);
     /* Video frames take their microcode's time on the RSP, which a game's threads wait out (its music
      * stops when they end early). */
@@ -279,6 +281,12 @@ void HleErrorMessage(void* user_defined, const char *message, ...)
     vfprintf(stderr, message, args);
     va_end(args);
     fputc('\n', stderr);
+}
+
+struct hle_t* audioHleNew(void)
+{
+    struct hle_room_t* room = calloc(1, sizeof(*room));
+    return room ? &room->hle : NULL;
 }
 
 size_t audioHleStateSize(void)

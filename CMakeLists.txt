@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.13)
 project(arqN64 C)
 
+# A Mac builds for the other kind of Mac too: the processor asked for, not this one's (one at a time)
+if(APPLE AND CMAKE_OSX_ARCHITECTURES)
+	set(CMAKE_SYSTEM_PROCESSOR ${CMAKE_OSX_ARCHITECTURES})
+endif()
+
 set(CMAKE_C_STANDARD 11)
 # The libretro core is a shared library built from the same emulator.
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
@@ -111,7 +116,12 @@ target_link_libraries(arq_n64_libretro n64 arqulators-libretro ZLIB::ZLIB)
 add_dependencies(arq_n64_libretro arq_n64-paks-font)
 set_source_files_properties(libretro/games.c PROPERTIES COMPILE_DEFINITIONS ARQ_N64_ZIP)
 set_target_properties(arq_n64_libretro PROPERTIES PREFIX "" LINKER_LANGUAGE ${ARQ_N64_LINKER_LANGUAGE})
-target_link_options(arq_n64_libretro PRIVATE -Wl,--version-script=${ARQULATORS_LINK_SCRIPT} -Wl,--no-undefined)
+if(APPLE)
+	# Apple's linker has no version script; it exports by name and refuses undefined names by itself
+	target_link_options(arq_n64_libretro PRIVATE -Wl,-exported_symbol,_retro_*)
+else()
+	target_link_options(arq_n64_libretro PRIVATE -Wl,--version-script=${ARQULATORS_LINK_SCRIPT} -Wl,--no-undefined)
+endif()
 
 # arq_n64, the standalone app: Arqulators' (arqulators/app) with the core linked in, named by app.cmake,
 # with its own rules from app/.
