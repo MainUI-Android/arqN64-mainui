@@ -570,7 +570,7 @@ void fpuClearCauses(struct N64* n) {
 	n->cpu.fcr31 &= ~CAUSES;
 }
 
-void fpuExecute(struct N64* n, uint32_t op) {
+static void execute(struct N64* n, uint32_t op) {
 	struct CPU* c = &n->cpu;
 	int fmt = (op >> 21) & 31;
 	switch (fmt) {
@@ -614,6 +614,41 @@ void fpuExecute(struct N64* n, uint32_t op) {
 	} else {
 		// DCFC1, DCTC1 and the formats there are none of.
 		unimplemented(n);
+	}
+}
+
+// Whether op is arithmetic, a compare or a conversion the FPU has, not one it raises an exception for
+// whatever the operands are.
+static bool computes(uint32_t op) {
+	int const fmt = (op >> 21) & 31, func = op & 0x3F;
+	if (fmt == 20 || fmt == 21) {
+		return func == 0x20 || func == 0x21;
+	}
+	return (fmt == 16 || fmt == 17) && ((func <= 15 && func != 6) || func == 0x24 || func == 0x25 || func >= 0x30 || func == (fmt == 16 ? 0x21 : 0x20));
+}
+
+// With mle an operation that would raise an exception (a denormal or NaN operand, say) gives the host's
+// result instead, as on the emulators hacks were made on: some crash at the exception.
+void fpuExecute(struct N64* n, uint32_t op) {
+	struct CPU* c = &n->cpu;
+	if (!n->compat || !computes(op)) {
+		execute(n, op);
+		return;
+	}
+	uint64_t const fd = c->fpr[FD];
+	uint32_t const fcr31 = c->fcr31, stall = c->stall;
+	bool const wasProbing = probing, wasRaised = raised;
+	probing = true;
+	raised = false;
+	execute(n, op);
+	bool const instead = raised;
+	probing = wasProbing;
+	raised = wasRaised;
+	if (instead) {
+		c->fpr[FD] = fd;
+		c->fcr31 = fcr31 & ~CAUSES;
+		c->stall = stall;
+		fpuExecuteFast(n, op);
 	}
 }
 

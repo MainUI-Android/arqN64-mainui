@@ -12,21 +12,7 @@
 // Blocks of instructions fetched once from cached RDRAM code, run by the interpreter's own step
 // (cpuStepOp) without fetching each instruction again. A write to a page throws away its blocks.
 
-enum { BLOCK_MAX = 64, PAGE_WORDS = 1024 };
-
-struct Block {
-	void* code;
-	// The virtual address the code was compiled for (TLB-mapped code can move).
-	uint32_t vaddr;
-	uint32_t count;
-	uint32_t ops[BLOCK_MAX];
-	// For cpuPlainRun: what each instruction is, and whether it waits a cycle after the one before.
-	uint8_t kind[BLOCK_MAX], stall[BLOCK_MAX];
-};
-
-uint8_t cpuPlainKind(uint32_t op);
-bool cpuPlainStall(uint32_t before, uint32_t op);
-void cpuPlainRun(struct N64*, const uint32_t* ops, const uint8_t* kinds, const uint8_t* stalls, uint32_t count);
+enum { PAGE_WORDS = 1024 };
 
 // Jumps and branches, whose delay slot ends a block.
 static bool isBranch(uint32_t op) {
@@ -162,12 +148,14 @@ uint32_t blockPollPass(const uint32_t* ops, uint32_t count, uint32_t vaddr, int*
 
 // A block thrown away alone: whatever still jumps to its code finds the pc's block again.
 static void dropBlock(struct N64* n, struct Block* b) {
-	if (b && b->code) {
+	if (b) {
 		struct JitEntry* je = &n->jitTable[(b->vaddr >> 2) & (JIT_TABLE_SIZE - 1)];
-		if (je->code == b->code) {
+		if (je->code == (b->code ? b->code : b)) {
 			je->vaddr = 1;
 		}
-		jitKill(n, b->code);
+		if (b->code) {
+			jitKill(n, b->code);
+		}
 	}
 	free(b);
 }
@@ -185,7 +173,7 @@ void blocksInvalidatePage(struct N64* n, uint32_t page) {
 	memset(&n->codeWords[page << 7], 0, 128);
 	// A block on the page before with its last word here.
 	struct Block** before = page ? n->blockPage[page - 1] : NULL;
-	for (int i = PAGE_WORDS - BLOCK_MAX; before && i < PAGE_WORDS; ++i) {
+	for (int i = PAGE_WORDS - CPU_BLOCK_MAX; before && i < PAGE_WORDS; ++i) {
 		if (before[i] && i + (int) before[i]->count > PAGE_WORDS) {
 			dropBlock(n, before[i]);
 			before[i] = NULL;
@@ -206,7 +194,7 @@ void blocksFree(struct N64* n) {
 	}
 }
 
-// From paddr to a branch's delay slot, the end of the page or BLOCK_MAX instructions.
+// From paddr to a branch's delay slot, the end of the page or CPU_BLOCK_MAX instructions.
 // N64_PERFMAP=1: compiled blocks named by guest address in /tmp/perf-<pid>.map for perf; =2 also
 // their code, one after another, in /tmp/perf-<pid>.code.
 void perfMapAdd(const void* code, size_t size, const char* kind, uint32_t address) {
@@ -240,19 +228,20 @@ static struct Block* compile(struct N64* n, uint32_t vaddr, uint32_t paddr) {
 	if (!b) {
 		return NULL;
 	}
+	b->linesGen = n->linesGen - 1, b->tagsGen = n->tagsGen - 1;
 	uint32_t count = 0, a = paddr;
-	// The end of the last branch gone past: a block that stops at BLOCK_MAX after one ends there
+	// The end of the last branch gone past: a block that stops at CPU_BLOCK_MAX after one ends there
 	// instead, where the code past it would start its own block.
 	uint32_t through = 0;
 	bool delay = false;
-	while (count < BLOCK_MAX) {
+	while (count < CPU_BLOCK_MAX) {
 		uint32_t op = be32(&n->rdram[a]);
 		b->ops[count++] = op;
 		a += 4;
 		if (!(a & 0xFFF)) {
 			// A branch in the page's last word takes its delay slot from the next page, where kseg0
 			// has it in RDRAM.
-			if (isBranch(op) && (vaddr & 0xC0000000) == 0x80000000 && a < RDRAM_SIZE && count < BLOCK_MAX) {
+			if (isBranch(op) && (vaddr & 0xC0000000) == 0x80000000 && a < RDRAM_SIZE && count < CPU_BLOCK_MAX) {
 				b->ops[count++] = be32(&n->rdram[a]);
 			}
 			break;
@@ -264,13 +253,14 @@ static struct Block* compile(struct N64* n, uint32_t vaddr, uint32_t paddr) {
 			through = count;
 		}
 		delay = isBranch(op);
-		if (count == BLOCK_MAX && through) {
+		if (count == CPU_BLOCK_MAX && through) {
 			count = through;
 			break;
 		}
 	}
 	b->count = count;
 	b->vaddr = vaddr;
+	b->paddr = paddr;
 	b->code = NULL;
 	size_t before = n->jitUsed;
 	// Code the I-cache holds otherwise than memory is run by the interpreter, from the I-cache.
@@ -282,6 +272,9 @@ static struct Block* compile(struct N64* n, uint32_t vaddr, uint32_t paddr) {
 				// The system gives no memory for code, and never will: blocks without it from here on.
 				n->useJit = false;
 				free(b);
+				// The interpreter pays for FLE's uncached accesses: their pages go from vpages.
+				n->vpageFillCount = VPAGE_FILLED + 1;
+				cpuTlbChanged(n);
 				return compile(n, vaddr, paddr);
 			}
 			if (count <= 8) {
@@ -294,11 +287,13 @@ static struct Block* compile(struct N64* n, uint32_t vaddr, uint32_t paddr) {
 		}
 		b->count = count;
 	}
-	for (uint32_t i = 0; i < b->count && !b->code; ++i) {
-		b->kind[i] = cpuPlainKind(b->ops[i]);
-		b->stall[i] = i && cpuPlainStall(b->ops[i - 1], b->ops[i]);
-	}
-	if (b->code) {
+	if (!b->code) {
+		cpuPlainPrepare(n, b);
+		int reload = 0;
+		b->poll = blockIsIdleLoop(b->ops, b->count, vaddr) || blockPollPass(b->ops, b->count, vaddr, &reload);
+		b->reload = (uint8_t) reload;
+		b->pair = blockIdlePair(b->ops, b->count, vaddr);
+	} else {
 		perfMapAdd(b->code, n->jitUsed - before, "n64", vaddr);
 	}
 	return b;
@@ -576,47 +571,54 @@ void blocksRun(struct N64* n) {
 	do {
 		uint32_t v = (uint32_t) c->pc;
 		struct JitEntry* je = &n->jitTable[(v >> 2) & (JIT_TABLE_SIZE - 1)];
-		if (je->vaddr == v && je->gen == jitTag(n, v) && c->pc == (uint64_t) (int64_t) (int32_t) v && !c->nextInDelay) {
-			jitRun(n, je->code);
-			continue;
-		}
 		uint32_t paddr = v & 0x1FFFFFFF;
-		// Cached RDRAM code (kseg0, or mapped through the TLB) runs from blocks; the rest, and a
-		// delay slot reached by leaving a block early, takes the plain step.
-		bool mapped = (v & 0xC0000000) != 0x80000000;
-		if ((v & 0xE0000000) == 0xA0000000 || (v & 3) || c->pc != (uint64_t) (int64_t) (int32_t) v ||
-		    c->nextInDelay || (mapped && !cpuCodeAddress(n, c->pc, &paddr)) || paddr >= RDRAM_SIZE) {
-			cpuStep(n);
-			n->cycles += n->opCycles + c->stall;
-			c->stall = 0;
-			continue;
-		}
-		uint32_t page = paddr >> 12;
-		struct Block** t = n->blockPage[page];
-		if (!t && !(t = n->blockPage[page] = calloc(PAGE_WORDS, sizeof(*t)))) {
-			cpuStep(n);
-			n->cycles += n->opCycles + c->stall;
-			c->stall = 0;
-			continue;
-		}
-		struct Block* b = t[(paddr >> 2) & (PAGE_WORDS - 1)];
-		if (b && b->vaddr != v) {
-			dropBlock(n, b);
-			b = t[(paddr >> 2) & (PAGE_WORDS - 1)] = NULL;
+		struct Block* b = NULL;
+		if (je->vaddr == v && je->gen == jitTag(n, v) && c->pc == (uint64_t) (int64_t) (int32_t) v && !c->nextInDelay) {
+			if (n->useJit) {
+				jitRun(n, je->code);
+				continue;
+			}
+			b = je->code;
+			paddr = je->gen;
 		}
 		if (!b) {
-			// A full code arena throws every block away, this page's table with them.
-			if (!(b = compile(n, v, paddr))) {
+			// Cached RDRAM code (kseg0, or mapped through the TLB) runs from blocks; the rest, and a
+			// delay slot reached by leaving a block early, takes the plain step.
+			bool mapped = (v & 0xC0000000) != 0x80000000;
+			if ((v & 0xE0000000) == 0xA0000000 || (v & 3) || c->pc != (uint64_t) (int64_t) (int32_t) v ||
+			    c->nextInDelay || (mapped && !cpuCodeAddress(n, c->pc, &paddr)) || paddr >= RDRAM_SIZE) {
 				cpuStep(n);
 				n->cycles += n->opCycles + c->stall;
 				c->stall = 0;
 				continue;
 			}
-			t[(paddr >> 2) & (PAGE_WORDS - 1)] = b;
-			n->pageFlags[page] |= PAGE_CODE;
-			n->pageFlags[(paddr + 4 * (b->count - 1)) >> 12] |= PAGE_CODE;
-			for (uint32_t w = paddr >> 2; w < (paddr >> 2) + b->count; ++w) {
-				n->codeWords[w >> 3] |= (uint8_t) (1 << (w & 7));
+			uint32_t page = paddr >> 12;
+			struct Block** t = n->blockPage[page];
+			if (!t && !(t = n->blockPage[page] = calloc(PAGE_WORDS, sizeof(*t)))) {
+				cpuStep(n);
+				n->cycles += n->opCycles + c->stall;
+				c->stall = 0;
+				continue;
+			}
+			b = t[(paddr >> 2) & (PAGE_WORDS - 1)];
+			if (b && b->vaddr != v) {
+				dropBlock(n, b);
+				b = t[(paddr >> 2) & (PAGE_WORDS - 1)] = NULL;
+			}
+			if (!b) {
+				// A full code arena throws every block away, this page's table with them.
+				if (!(b = compile(n, v, paddr))) {
+					cpuStep(n);
+					n->cycles += n->opCycles + c->stall;
+					c->stall = 0;
+					continue;
+				}
+				t[(paddr >> 2) & (PAGE_WORDS - 1)] = b;
+				n->pageFlags[page] |= PAGE_CODE;
+				n->pageFlags[(paddr + 4 * (b->count - 1)) >> 12] |= PAGE_CODE;
+				for (uint32_t w = paddr >> 2; w < (paddr >> 2) + b->count; ++w) {
+					n->codeWords[w >> 3] |= (uint8_t) (1 << (w & 7));
+				}
 			}
 		}
 		if (b->code) {
@@ -628,8 +630,12 @@ void blocksRun(struct N64* n) {
 			jitRun(n, b->code);
 			continue;
 		}
-		if (n->fast && c->nextPc == c->pc + 4 && !c->stall && cpuJitReady(n) && n->cycles < n->jitLimit) {
-			cpuPlainRun(n, b->ops, b->kind, b->stall, b->count);
+		// The interpreter's blocks are found again the same way.
+		if (!n->useJit && (je->code != b || je->gen != jitTag(n, v)) && jitTag(n, v) < RDRAM_SIZE) {
+			*je = (struct JitEntry) { v, jitTag(n, v), b };
+		}
+		if (b->cycles && c->nextPc == c->pc + 4 && !c->stall && (n->fast || cpuPlainCached(n, b)) && cpuJitReady(n) && n->cycles + b->cycles < n->jitLimit) {
+			n->fast ? cpuPlainRun(n, b) : cpuPlainRunCaches(n, b);
 			continue;
 		}
 		uint64_t pc = c->pc;

@@ -98,7 +98,9 @@ static void dcacheSet(struct CPU* c, uint32_t i, uint32_t ptag, bool valid) {
 	c->dcacheTag[i] = valid ? dcacheAddress(c, i) : DCACHE_NONE;
 }
 
-static void icacheSet(struct CPU* c, uint32_t i, uint32_t ptag, bool valid) {
+static void icacheSet(struct N64* n, uint32_t i, uint32_t ptag, bool valid) {
+	struct CPU* c = &n->cpu;
+	++n->tagsGen;
 	c->icachePtag[i] = ptag & ~0xFFFu;
 	c->icacheTag[i] = valid ? icacheAddress(c, i) : DCACHE_NONE;
 }
@@ -124,7 +126,7 @@ static void dcacheFill(struct N64* n, uint32_t i, uint32_t paddr) {
 static void icacheFill(struct N64* n, uint32_t i, uint32_t paddr) {
 	struct CPU* c = &n->cpu;
 	c->stall += ICACHE_FILL + rowCost(c, paddr);
-	icacheSet(c, i, paddr, true);
+	icacheSet(n, i, paddr, true);
 	if (!n->compat) {
 		busReadLine(n, icacheAddress(c, i), c->icacheData[i], 32);
 	}
@@ -267,7 +269,8 @@ static inline __attribute__((always_inline)) uint32_t fetch(struct N64* n, uint6
 static void icacheStoreTag(struct N64* n, uint32_t i) {
 	struct CPU* c = &n->cpu;
 	uint32_t const tl = (uint32_t) c->cop0[CP0_TAGLO];
-	icacheSet(c, i, (tl >> 8 & 0xFFFFF) << 12, tl & 0x80);
+	icacheSet(n, i, (tl >> 8 & 0xFFFFF) << 12, tl & 0x80);
+	++n->linesGen, ++n->tagsGen;
 	uint32_t const p = icacheAddress(c, i), page = p >> 12;
 	if (c->icacheTag[i] != DCACHE_NONE && p < RDRAM_SIZE && (n->pageFlags[page] & PAGE_CODE) && n64HoldsCode(n, page, p, 32)) {
 		blocksInvalidatePage(n, page);
@@ -291,7 +294,7 @@ static void cacheOp(struct N64* n, uint32_t op, uint64_t vaddr) {
 	bool const ihit = c->icacheTag[ii] == (p & ~31u);
 	switch ((op >> 16) & 31) {
 	case 0x00:
-		icacheSet(c, ii, p, false);
+		icacheSet(n, ii, p, false);
 		break;
 	case 0x04:
 		c->cop0[CP0_TAGLO] = (c->icachePtag[ii] >> 12) << 8 | (c->icacheTag[ii] != DCACHE_NONE ? 0x80 : 0);
@@ -301,7 +304,7 @@ static void cacheOp(struct N64* n, uint32_t op, uint64_t vaddr) {
 		break;
 	case 0x10:
 		if (ihit) {
-			icacheSet(c, ii, c->icachePtag[ii], false);
+			icacheSet(n, ii, c->icachePtag[ii], false);
 		}
 		break;
 	case 0x14:
@@ -369,6 +372,7 @@ void cpuReset(struct N64* n) {
 	memset(c, 0, sizeof(*c));
 	memset(c->dcacheTag, 0xFF, sizeof(c->dcacheTag));
 	memset(c->icacheTag, 0xFF, sizeof(c->icacheTag));
+	++n->linesGen, ++n->tagsGen;
 	memset(c->openRow, 0xFF, sizeof(c->openRow));
 	fpuHostRound(c, 0);
 	cpuTlbChanged(n);
@@ -502,12 +506,12 @@ void cpuTlbChanged(struct N64* n) {
 		for (uint32_t page = 0; page < VPAGES; ++page) {
 			n->vpages[page] = n->vpages[VPAGES + page] = vpageUnknown(page);
 		}
-		// kseg0's RDRAM, which the TLB doesn't change; with FLE kseg1's too, uncached accesses costing
-		// nothing more.
+		// kseg0's RDRAM, which the TLB doesn't change; with FLE kseg1's too for compiled code, uncached
+		// accesses costing nothing more (the interpreter pays for them).
 		for (uint32_t page = 0x80000; page < 0x80000 + (n->ramSize >> 12); ++page) {
 			n->vpages[page] = n->vpages[VPAGES + page] = 0x80000000u;
 		}
-		for (uint32_t page = 0xA0000; n->fast && n->fle && page < 0xA0000 + (n->ramSize >> 12); ++page) {
+		for (uint32_t page = 0xA0000; n->fast && n->fle && n->useJit && page < 0xA0000 + (n->ramSize >> 12); ++page) {
 			n->vpages[page] = n->vpages[VPAGES + page] = 0x60000000u;
 		}
 	} else {
@@ -757,7 +761,7 @@ static bool address(struct N64* n, uint64_t vaddr, int align, bool store, uint32
 	if (__builtin_expect(!n->compat && (uint64_t) (int64_t) (int32_t) vaddr != vaddr, 0) && !cpuWide(&n->cpu)) {
 		return addressWide(n, vaddr, align, store, paddr);
 	}
-	if ((vaddr & (align - 1)) && n->compat) {
+	if ((vaddr & (align - 1)) && n->emulatorLike) {
 		vaddr &= ~(uint64_t) (align - 1);
 	} else if (vaddr & (align - 1)) {
 		faultAddress(&n->cpu, vaddr);
@@ -1085,11 +1089,12 @@ static void cop0Execute(struct N64* n, uint32_t op) {
 	}
 }
 
-// In mle accuracy, an unmapped access within 64 KiB of address zero (a null pointer) reads
-// zero and writes nothing instead of missing the TLB.
+// In mle and hle accuracy, an unmapped access within 64 KiB of address zero (a null pointer), or just
+// below kseg0 (one made a kseg0 address, then indexed by -1), reads zero and writes nothing instead of
+// missing the TLB.
 static bool nullAccess(struct N64* n, uint64_t vaddr) {
 	uint32_t v = (uint32_t) vaddr, p;
-	return n->compat && (v < 0x10000 || v >= 0xFFFF0000u) && !cpuPeekAddress(n, vaddr, &p);
+	return n->emulatorLike && (v < 0x10000 || v >= 0xFFFF0000u || v >> 16 == 0x7FFF) && !cpuPeekAddress(n, vaddr, &p);
 }
 
 // Big-endian bytes, as RDRAM and the cache lines hold them.
@@ -2089,8 +2094,8 @@ static bool uncachedWord(struct N64* n, uint32_t op) {
 	return true;
 }
 
-// FLE: a load or store of RDRAM costs nothing more in compiled code and in cpuPlainRun, uncached or
-// not. One they leave to execute (a store over a word that held code, a page the GPU has) must cost
+// FLE: a load or store of RDRAM costs nothing more in compiled code, uncached or not. One it
+// leaves to execute (a store over a word that held code, a page the GPU has) must cost
 // the same: which do depends on what ran before, and a state loaded would time them otherwise.
 struct FreeAccess {
 	uint64_t writesDone;

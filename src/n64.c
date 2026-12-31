@@ -184,6 +184,7 @@ static void start(struct N64* n) {
 	n->opCycles = 1;
 	n->emulatorLike = n->accuracy != ACCURACY_LLE;
 	n->viWindowShown = false;
+	n->viBlankFrames = 0;
 	n->rspPlainTiming = n->accuracy != ACCURACY_LLE;
 	// n64RunField turns on the fast CPU after the first fields.
 	n->fast = false;
@@ -230,7 +231,8 @@ static void start(struct N64* n) {
 		cpuTlbChanged(n);
 	}
 	n->eeprom16k = n->rom ? cartEeprom16k(n->rom) : false;
-	n->hardwarePi = n->rom && cartHardwarePi(n->rom);
+	n->quickPi = n->rom && cartQuickPi(n->rom, n->romSize);
+	n->quickRdp = n->rom && cartQuickRdp(n->rom) && n->accuracy != ACCURACY_HLE;
 	n->quickSi = n->rom && cartQuickSi(n->rom) && n->accuracy == ACCURACY_HLE;
 	memset(n->eeprom, 0xFF, sizeof(n->eeprom));
 	// 1, 1.5, 2, 2.5, 3 or 4 times the CPU's clock, once the boot is done.
@@ -264,8 +266,8 @@ static void start(struct N64* n) {
 	}
 #endif
 #endif
-	// Without the recompiler, Fast and Turbo run blocks by the interpreter's faster loop (cpuPlainRun).
-	n->useBlocks = n->useJit || (n->slice && (blocks ? blocks[0] == '1' : n->accuracy == ACCURACY_HLE));
+	// Without the recompiler, blocks run by the interpreter's faster loop (cpuPlainRun).
+	n->useBlocks = n->useJit || (n->slice && (blocks ? blocks[0] == '1' : true));
 	glesCacheDir(setting(n, "N64_SHADER_CACHE"));
 	const char* skip = setting(n, "N64_FRAMESKIP");
 	n->skip.on = skip && (skip[0] == '1' || skip[0] == '2');
@@ -667,8 +669,10 @@ static bool viSetup(struct N64* n, struct ViSetup* s) {
 	int vStart = (v[10] >> 16) & 0x3FF, vEnd = v[10] & 0x3FF;
 	uint32_t xScale = v[12] & 0xFFF, yScale = v[13] & 0xFFF;
 	// In mle and hle an empty window still shows the picture in the TV type's usual window, for hacks
-	// that never set one. Once the game has set a window of its own, an empty one is osViBlack.
-	if (n->emulatorLike && !n->viWindowShown && (hEnd <= hStart || vEnd <= vStart)) {
+	// that never set one. Once the game has set a window of its own, an empty one is osViBlack, unless the
+	// game goes on giving it new frames: some hacks never end it, which those emulators don't show.
+	enum { FRAMES = 30 };
+	if (n->emulatorLike && (!n->viWindowShown || n->viBlankFrames >= FRAMES) && (hEnd <= hStart || vEnd <= vStart)) {
 		bool pal = n->fieldCycles == hwCycles(n, CPU_HZ / 50);
 		hStart = pal ? 0x80 : 0x6C, hEnd = pal ? 0x300 : 0x2EC;
 		vStart = pal ? 0x5F : 0x25, vEnd = pal ? 0x239 : 0x1FF;

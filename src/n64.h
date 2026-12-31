@@ -270,6 +270,32 @@ struct JitEntry {
 	void* code;
 };
 
+// A straight run of instructions from cached RDRAM (blocks.c).
+enum { CPU_BLOCK_MAX = 64 };
+struct Block {
+	void* code;
+	// The virtual address the code was compiled for (TLB-mapped code can move).
+	uint32_t vaddr, paddr;
+	uint32_t count;
+	// For cpuPlainRun: the most cycles it takes (0 when it can't run there) and those it takes, the mark it
+	// leaves and the marks it waits for (cpuLoadMark), and each instruction's kind and the cycles before it.
+	uint32_t cycles, length;
+	// N64.linesGen and tagsGen when the I-cache was last seen to have every line of it, holding what RDRAM
+	// does (cpuPlainLines).
+	uint32_t linesGen, tagsGen;
+	// Half of an idle loop over two blocks: where the other is (blockIdlePair).
+	uint32_t pair;
+	uint8_t mark, waits[2];
+	// A loop onto itself that only waits: every pass the same while what it loads is. The register its
+	// delay slot loads for the next pass's branch, as blockPollPass has it.
+	bool poll;
+	uint8_t reload;
+	// (What a block's end and the next one's start look at is together above, and the arrays start with it.)
+	uint8_t kind[CPU_BLOCK_MAX + 1];
+	uint32_t ops[CPU_BLOCK_MAX + 1];
+	uint16_t before[CPU_BLOCK_MAX + 1];
+};
+
 // The 64DD drive (dd.c): IPL ROM, disk (SDK layout) and where its LBAs are, buffers and registers.
 struct DD {
 	uint8_t* ipl;
@@ -340,8 +366,10 @@ struct N64 {
 	bool pifJoybus, pifChallenged;
 	uint8_t eeprom[2048];
 	bool eeprom16k;
-	// The PI keeps its hardware timing in mle accuracy; the SI takes the emulators' in hle (carts.c).
-	bool hardwarePi, quickSi;
+	// The SI takes the emulators' timing in hle accuracy too, the PI in mle only (carts.c).
+	bool quickSi, quickPi;
+	// The RDP's primitives take a tenth less than measured ones in lle and mle (carts.c).
+	bool quickRdp;
 	// The cartridge's SRAM or FlashRAM (carts.c), whichever the game turns out to use. The flash's
 	// mode (FLASH_*), status, and the page buffer it programs from.
 	enum { SAVE_UNKNOWN, SAVE_SRAM, SAVE_FLASH } saveKind;
@@ -408,10 +436,11 @@ struct N64 {
 	// N64_ACCURACY: lle (the default) is the hardware, cycle for cycle. mle, the middle ground, also
 	// runs hacks made on emulators: RDRAM starts zeroed, misaligned CPU accesses align down instead of
 	// raising address errors, unmapped null-pointer accesses read zero, PI DMA copies between the
-	// exact addresses and takes a quarter cycle a byte, and a blanked VI window still shows the
+	// exact addresses, and a blanked VI window still shows the
 	// picture. hle puts speed first: high-level graphics (hle.c) for the microcodes it knows, which
 	// also reads display lists hacks left at addresses the RSP's DMA can't (SP DMA is 8-byte aligned
-	// in every mode). compat is true for mle only; emulatorLike for mle and hle.
+	// in every mode), and, like mle, aligns misaligned accesses down and reads null pointers as zero.
+	// compat is true for mle only; emulatorLike for mle and hle.
 	int accuracy;
 	bool compat;
 	// mle and hle behave like the emulators hacks were made on where retail games can't tell: RDRAM
@@ -591,6 +620,13 @@ struct N64 {
 	struct SpanBuffer spans;
 	// The times the GPU was lost under this machine, and whether it draws without one since (n64GpuLost).
 	int gpuLosses, gpuGone;
+	// Frames the game has given the VI since its window was last not empty (viSetup).
+	uint32_t viBlankFrames;
+	// And at the last quick state, for its load (run-ahead's, always this machine's own).
+	uint32_t viBlankFramesQuick;
+	// Counts the times the I-cache's lines may have come to hold something else than RDRAM with no fill and no
+	// write to RDRAM: a tag stored by hand, a state loaded. And every change of a line's tag.
+	uint32_t linesGen, tagsGen;
 };
 
 // n64.c
@@ -687,6 +723,15 @@ bool cpuJitStep(struct N64*, uint32_t op);
 void cpuException(struct N64*, int code, int coprocessor);
 void cpuCheckInterrupts(struct N64*);
 uint32_t cpuCount(struct N64*);
+void cpuPlainPrepare(const struct N64*, struct Block*);
+bool cpuPlainRun(struct N64*, struct Block*);
+bool cpuPlainRunCaches(struct N64*, struct Block*);
+bool cpuPlainLines(const struct N64*, struct Block*);
+
+// cpuPlainLines, asked only when a line of the I-cache has changed since it last said yes.
+static inline bool cpuPlainCached(const struct N64* n, struct Block* b) {
+	return b->tagsGen == n->tagsGen || cpuPlainLines(n, b);
+}
 void cpuRun(struct N64*);
 bool cpuPeekAddress(struct N64*, uint64_t vaddr, uint32_t* paddr);
 bool cpuCodeAddress(struct N64*, uint64_t vaddr, uint32_t* paddr);
@@ -957,8 +1002,9 @@ bool n64StateLoad(struct N64*, const void* data, size_t size, bool quick);
 
 // carts.c
 bool cartEeprom16k(const uint8_t* rom);
-bool cartHardwarePi(const uint8_t* rom);
 bool cartQuickSi(const uint8_t* rom);
+bool cartQuickPi(const uint8_t* rom, size_t size);
+bool cartQuickRdp(const uint8_t* rom);
 bool cartGfxRsp(const uint8_t* rom);
 
 // cheatcart.c

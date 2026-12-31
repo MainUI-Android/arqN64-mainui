@@ -390,9 +390,36 @@ static uint64_t piDmaCycles(struct N64* n, uint32_t cart, uint32_t len) {
 	return (uint64_t) (14 + t[0] + 1) * pages + (uint64_t) (t[1] + 1 + t[3] + 1) * len / 2 + buffers * 28 + partial;
 }
 
+// A tool that many hacks of a 1996 3D platformer were made with puts the sounds' table of banks at 0x803D0000,
+// inside the last of the game's three pictures. On a console, and with every renderer here, the game's own
+// drawing goes over it and the next song crashes; the emulators those hacks were made on never put pictures in
+// RDRAM. In mle and hle the table goes to RDRAM the game leaves alone, by the two instructions that say where.
+static void hackBankTable(struct N64* n) {
+	enum { CODE = 0x3198B4, TABLE_HIGH = 0x8036, TABLE_LOW = 0x8000 };
+	static const uint32_t made[] = { 0x3C02803D, 0x34420000, 0x3C038022, 0x24636B58 };
+	for (int i = 0; i < 4; ++i) {
+		const uint8_t* b = &n->rdram[CODE + i * 4];
+		if (((uint32_t) b[0] << 24 | b[1] << 16 | b[2] << 8 | b[3]) != made[i]) {
+			return;
+		}
+	}
+	const uint8_t moved[] = { 0x3C, 0x02, TABLE_HIGH >> 8, TABLE_HIGH & 0xFF, 0x34, 0x42, TABLE_LOW >> 8, TABLE_LOW & 0xFF };
+	n64RdramWrite(n, CODE, sizeof(moved));
+	memcpy(&n->rdram[CODE], moved, sizeof(moved));
+}
+
 static void piDma(struct N64* n, uint32_t len, bool toRdram) {
+	// Done by the game's first after the boot's, which checks the code it loaded: the game's sound isn't set up
+	// yet. Told by the code alone, as run-ahead goes back over that DMA.
+	if (n->emulatorLike) {
+		hackBankTable(n);
+	}
 	uint32_t const cart = n->pi.cartAddr;
-	if (toRdram) {
+	// Hacks made on emulators ask for copies of no bytes, which the register makes 16 MiB: over all of RDRAM
+	// on a console. Those emulators end one that doesn't fit at once, copying nothing.
+	if (toRdram && len > RDRAM_SIZE && n->emulatorLike) {
+		len = 0;
+	} else if (toRdram) {
 		piDmaToRdram(n, len);
 	} else {
 		uint32_t dram = n->pi.dramAddr & 0xFFFFFE, cart = n->pi.cartAddr & ~1u;
@@ -413,12 +440,10 @@ static void piDma(struct N64* n, uint32_t len, bool toRdram) {
 	++n->stats.piDmas;
 	n->stats.piBytes += len;
 	uint64_t rcp = piDmaCycles(n, cart, len);
-	// Emulators that hacks were made on finish a DMA in a quarter cycle a byte (mle accuracy). The
-	// PI's timings count the RCP's cycles, so it overclocks with the RSP (the 6105 boot's RSP gives
-	// up waiting for the boot's DMA after so many of its own cycles: a 1999 3D platformer's boot). A
-	// cheat cartridge's menu needs the hardware's time for its boot, up to its first SI DMA.
-	bool const hardware = n->hardwarePi || (n->cheat.flash && !n->stats.siDmas);
-	n->pi.busyUntil = n->cycles + (n->compat && !hardware ? len / 4 + 1 : rcp * 3 / 2);
+	// The PI's timings count the RCP's cycles, so it overclocks with the RSP (the 6105 boot's RSP gives
+	// up waiting for the boot's DMA after so many of its own cycles: a 1999 3D platformer's boot).
+	// With mle, hacks of a 1996 3D platformer keep the emulators' quarter cycle a byte (cartQuickPi).
+	n->pi.busyUntil = n->cycles + (n->compat && n->quickPi ? len / 4 + 1 : rcp * 3 / 2);
 	n64Event(n, n->pi.busyUntil);
 	n->pi.status |= 1;
 }
@@ -447,7 +472,13 @@ static void siDma(struct N64* n, bool toPif) {
 		// The data reaches RDRAM as the transfer ends (n64.c): libultra invalidates the buffer's cache
 		// lines just after starting the read, and a partial line written back then is overwritten
 		// (a 1997 American football game's buffer starts mid-line).
-		n->si.status |= SI_TO_RDRAM;
+		// Hacks made on emulators, where it is there at once, may look before that.
+		if (n->emulatorLike && n->quickPi && dram + 64 <= n->ramSize) {
+			n64RdramWrite(n, dram, 64);
+			memcpy(&n->rdram[dram], n->pifRam, 64);
+		} else {
+			n->si.status |= SI_TO_RDRAM;
+		}
 	}
 	// The PIF takes a while to run the commands; the interrupt comes when the transfer is done. Like
 	// the PI it overclocks with the RCP: a 1998 falling-block puzzle game starts the next DMA after so
@@ -860,6 +891,10 @@ void busWrite32(struct N64* n, uint32_t addr, uint32_t v) {
 			return;
 		}
 		uint32_t* r = reg(n->vi.reg, addr, 0x40, 14);
+		// New frames given to a blanked window (an interlaced picture's two fields are a row apart).
+		if (r == &n->vi.reg[1] && (n->vi.reg[9] & 0x3FF) <= ((n->vi.reg[9] >> 16) & 0x3FF) && abs((int32_t) ((v & 0xFFFFFF) - (*r & 0xFFFFFF))) > 0x2000) {
+			++n->viBlankFrames;
+		}
 		if (r == &n->vi.reg[7]) {
 			uint32_t const bank = riBankTurns(n);
 			*r = v;
@@ -869,6 +904,7 @@ void busWrite32(struct N64* n, uint32_t addr, uint32_t v) {
 		}
 		if ((addr & 0xFF) == 0x24 && (v & 0x3FF) > ((v >> 16) & 0x3FF)) {
 			n->viWindowShown = true;
+			n->viBlankFrames = 0;
 		}
 		if ((addr & 0xFF) == 0x04 && n->skip.on && (v & 0xFFFFFF) != n->skip.shown[0]) {
 			memmove(n->skip.shown + 1, n->skip.shown, sizeof(n->skip.shown[0]) * 3);
@@ -910,11 +946,12 @@ void busWrite32(struct N64* n, uint32_t addr, uint32_t v) {
 	case 0x046:
 		switch (addr & 0x3F) {
 		case 0x00:
-			// Bit 0 of both addresses isn't there (Lemmy's PI DMA test, hardware), except with mle.
+			// Bit 0 of both addresses isn't there (Lemmy's PI DMA test, hardware), except with mle, and with
+			// hle the cartridge's: hacks made on emulators load data from odd addresses.
 			n->pi.dramAddr = v & (n->compat ? 0xFFFFFF : 0xFFFFFE);
 			break;
 		case 0x04:
-			n->pi.cartAddr = n->compat ? v : v & ~1u;
+			n->pi.cartAddr = n->emulatorLike ? v : v & ~1u;
 			break;
 		case 0x08:
 			piDma(n, (v & 0xFFFFFF) + 1, false);

@@ -32,15 +32,22 @@ bool cartEeprom16k(const uint8_t* rom) {
 	return !memcmp(rom + 0x3B, "NK4", 3) && (!japan || rom[0x3F] >= 2);
 }
 
-// Games that race their own cartridge DMA against a timer and so need the PI's hardware timing in
-// mle accuracy too (an EEPROM write's timer message is dropped when the loading DMA ends early).
-static const char gameIdsHardwarePi[][4] = {
-	"NIJ",
+// Hacks of a 1996 3D platformer, told by their size: the game itself is 8 MiB. Some crash with the console's
+// time for a cartridge DMA, in lle too.
+bool cartQuickPi(const uint8_t* rom, size_t size) {
+	return !memcmp(rom + 0x3B, "NSM", 3) && size > 8 << 20;
+}
+
+// Games that miss a frame with the RDP's times as measured, which on a console they don't: an action game's
+// fade never ends once its first frame, 15.4 of the 16.7 ms there are, is late. (What its pixels that fail
+// the alpha compare cost isn't measured.)
+static const char gameIdsQuickRdp[][4] = {
+	"NHC",
 };
 
-bool cartHardwarePi(const uint8_t* rom) {
-	for (size_t i = 0; i < sizeof(gameIdsHardwarePi) / sizeof(*gameIdsHardwarePi); ++i) {
-		if (!memcmp(rom + 0x3B, gameIdsHardwarePi[i], 3)) {
+bool cartQuickRdp(const uint8_t* rom) {
+	for (size_t i = 0; i < sizeof(gameIdsQuickRdp) / sizeof(*gameIdsQuickRdp); ++i) {
+		if (!memcmp(rom + 0x3B, gameIdsQuickRdp[i], 3)) {
 			return true;
 		}
 	}

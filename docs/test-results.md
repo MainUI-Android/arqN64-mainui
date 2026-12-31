@@ -10,7 +10,7 @@ State at commit 9cdb2a8 (2026-10-17). Reference emulator: parallel-n64 with the 
 | pdrome n64-asm-timing, CPU timing (NTSC) | 1 (42 instructions) | every count within ~0.5% of hardware; the test needs exact equality, so it still prints FAIL |
 | Peter Lemon N64 (expected-result PNGs) | 408 (371 with a PNG) | see below |
 | Peter Lemon COP0Register, Exceptions/Trap | 2 | pass |
-| Peter Lemon PI DMA alignment (4 ROMs, 2026-12-22) | 4 | as in his screenshots at lle, hle and fle, where the first ROM's checks all pass; mle copies between the exact addresses, for hacks made on emulators, and fails some |
+| Peter Lemon PI DMA alignment (4 ROMs, 2026-12-22) | 4 | as in his screenshots at lle, where the first ROM's checks all pass; for hacks made on emulators, hle and fle copy from odd cartridge addresses and mle between the exact addresses, and they fail the checks of those |
 | Public-domain test and homebrew collection, rasky, meeq | 188 | all give a picture; 23 of them give none on the reference |
 
 ## snapper64 (RDP against hardware pictures)

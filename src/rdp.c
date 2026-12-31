@@ -2557,7 +2557,7 @@ static uint64_t commandClocks(const struct N64* n, struct RDP* r, const uint64_t
 	if (n->fle) {
 		return roughClocks(n, r, w, op);
 	}
-	double const cost = timingCost(n, r, w, op) + r->clockPart;
+	double const cost = timingCost(n, r, w, op) * (n->quickRdp ? 0.9 : 1) + r->clockPart;
 	uint64_t const clocks = cost > 0 ? (uint64_t) cost : 0;
 	r->clockPart = cost > 0 ? cost - (double) clocks : 0;
 	return clocks;
@@ -4713,10 +4713,12 @@ static void command(struct N64* n, struct RDP* r, const uint64_t* w, int op, int
 		r->clocks += commandClocks(n, r, w, op);
 		timingFrame(r);
 		uint64_t at = begin + r->clocks * 3 / 2;
-		if (n->accuracy == ACCURACY_HLE && at < n->sp.hleDoneAt) {
+		// The built-in microcode sends a task's commands all at once, as it starts, with any accuracy: their
+		// syncs come once the task is over, each with its own interrupt.
+		if (at < n->sp.hleDoneAt) {
 			at = n->sp.hleDoneAt;
 		}
-		if (n->accuracy == ACCURACY_HLE && n->dp.syncAt && n->dp.syncQueued < 8) {
+		if ((n->accuracy == ACCURACY_HLE || n->sp.hleDoneAt) && n->dp.syncAt && n->dp.syncQueued < 8) {
 			n->dp.syncQueue[n->dp.syncQueued++] = at;
 			return;
 		}

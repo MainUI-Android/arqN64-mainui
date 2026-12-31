@@ -77,6 +77,23 @@ struct Target {
 	int packFrom, packTo;
 };
 
+// A texture run-ahead's quick state keeps as it was, and its size (keepTarget, keepDepth).
+struct Kept {
+	bool kept;
+	GfxTexture* texture;
+	int width, height;
+};
+
+// What the renderer had at the last quick state, for glrQuickLoaded.
+struct Quick {
+	struct Target target[TARGETS];
+	bool pending, depth, depthClear, zPending, zBack, chained;
+	uint32_t zAddr, zWidth, zBytes, zLo, zHi, zUsed[4], zUsedWidth[4];
+	uint64_t zUsedField[4], clock;
+	int zRows, stencilRef, lastDz;
+	uint32_t queueRead, queueWrite;
+};
+
 // What the fragment shader is made for.
 struct ProgramKey {
 	uint64_t combine;
@@ -193,14 +210,15 @@ struct Glr {
 	// The target giving rows back for a read while it keeps them (glrTouched): its own write to
 	// RDRAM leaves it as it is.
 	struct Target* own;
-	// The last quick state (glrQuickSaved): the machine's time then, the RDRAM only the GPU had the pixels
-	// of, and those it has given back since, each an address, a length and the bytes.
+	// The last quick state (glrQuickSaved) and the machine's time then. The targets and the depth drawn
+	// into since are kept as they were, and so is a pack on its way back then: later rows are read back
+	// into sparePack.
 	bool quickSaved;
 	uint64_t quickClock;
-	int quickCount;
-	struct { uint32_t from, to; } quick[TARGETS * 2];
-	uint8_t* given;
-	size_t givenSize, givenRoom;
+	struct Quick quick;
+	struct Kept keptTarget[TARGETS], keptDepth, keptWords;
+	GfxReadback* sparePack[TARGETS];
+	size_t spareSize[TARGETS];
 	// Drawing a triangle into the depth image (depthTriangle).
 	bool depthImage;
 	// The depth image at zAddr, as last drawn (zWidth pixels a row, zRows rows; zBytes the most it has
@@ -358,9 +376,85 @@ static void endPass(struct Glr* g) {
 	}
 }
 
+// A texture of the size asked for to keep another in, the last one again where it fits.
+static bool keepRoom(struct Glr* g, struct Kept* k, int width, int height, enum GfxFormat format, uint32_t use) {
+	if (!k->texture || k->width != width || k->height != height) {
+		gfxDestroyTexture(g->device, k->texture);
+		k->texture = gfxCreateTexture(g->device, &(struct GfxTextureInfo) { width, height, format, use, 1 });
+		k->width = width, k->height = height;
+	}
+	return k->texture != NULL;
+}
+
+static uint32_t targetUse(const struct Glr* g) {
+	return GFX_TEXTURE_TARGET | GFX_TEXTURE_SAMPLED | (g->fetch ? GFX_TEXTURE_FETCHED : 0);
+}
+
+// Before a target's texture changes: the pixels it had at the last quick state are kept, so a load goes
+// back to them (run-ahead's field would otherwise draw what is blended twice).
+static void keepTarget(struct Glr* g, struct Target* t) {
+	int const i = (int) (t - g->target);
+	struct Kept* k = &g->keptTarget[i];
+	const struct Target* was = &g->quick.target[i];
+	int const rows = was->loadedRows > was->dirtyTo ? was->loadedRows : was->dirtyTo;
+	if (!g->quickSaved || k->kept || !t->texture || !was->texture || !rows) {
+		return;
+	}
+	endPass(g);
+	int const w = (int) was->width * was->scale, h = was->height * was->scale;
+	if (keepRoom(g, k, w, h, GFX_FORMAT_RGBA8, targetUse(g))) {
+		gfxCopyTexture(g->device, k->texture, 0, 0, t->texture, 0, 0, w, rows < was->height ? rows * was->scale : h);
+		k->kept = true;
+	}
+}
+
+// A target's texture no longer used: kept as keepTarget would, or gone.
+static void dropTexture(struct Glr* g, struct Target* t, GfxTexture* texture) {
+	int const i = (int) (t - g->target);
+	struct Kept* k = &g->keptTarget[i];
+	const struct Target* was = &g->quick.target[i];
+	if (g->quickSaved && !k->kept && texture && texture == was->texture) {
+		gfxDestroyTexture(g->device, k->texture);
+		*k = (struct Kept) { true, texture, (int) was->width * was->scale, was->height * was->scale };
+	} else {
+		gfxDestroyTexture(g->device, texture);
+	}
+}
+
+// The same for the depth, before it changes. With clear all of it is about to be cleared, so the texture
+// itself is kept and the clear goes into the other one.
+static void keepDepth(struct Glr* g, bool clear) {
+	if (!g->quickSaved || !g->quick.depth || !g->depth) {
+		return;
+	}
+	int const w = (int) g->depthWidth, h = g->depthRows;
+	struct Kept* k = &g->keptDepth;
+	if (!k->kept && !g->quick.depthClear) {
+		endPass(g);
+		if (keepRoom(g, k, w, h, GFX_FORMAT_DEPTH_STENCIL, GFX_TEXTURE_TARGET)) {
+			if (clear) {
+				GfxTexture* const old = g->depth;
+				g->depth = k->texture, k->texture = old;
+			} else {
+				gfxCopyTexture(g->device, k->texture, 0, 0, g->depth, 0, 0, w, h);
+			}
+			k->kept = true;
+		}
+	}
+	k = &g->keptWords;
+	if (g->words && !k->kept) {
+		endPass(g);
+		if (keepRoom(g, k, w, h, GFX_FORMAT_R32UI, GFX_TEXTURE_TARGET | GFX_TEXTURE_FETCHED)) {
+			gfxCopyTexture(g->device, k->texture, 0, 0, g->words, 0, 0, w, h);
+			k->kept = true;
+		}
+	}
+}
+
 // Does the depth's pending clear now, for a use other than a pass over all of it (outside a pass).
 static void depthCleared(struct Glr* g) {
 	if (g->depthClear) {
+		keepDepth(g, true);
 		g->depthClear = false;
 		gfxClearTexture(g->device, g->depth, (const float[4]) { DEPTH_CLEARED, 0, 0, 0 });
 	}
@@ -379,6 +473,8 @@ static void passInto(struct Glr* g, struct Target* t) {
 	if (!clear) {
 		depthCleared(g);
 	}
+	keepTarget(g, t);
+	keepDepth(g, clear);
 	g->depthClear = false;
 	struct GfxPass pass = { .colors = { { t->texture, GFX_LOAD, false, { 0 } } }, .depth = { g->depth, clear ? GFX_CLEAR : GFX_LOAD, false, { DEPTH_CLEARED, 0 } },
 		                    .fetch = g->fetch };
@@ -414,6 +510,7 @@ static void blitRows(struct Glr* g, struct Target* t, int from, int to, bool toT
 	int const k = t->scale, w = (int) t->width;
 	int const native[4] = { 0, from, w, to - from }, scaled[4] = { 0, from * k, w * k, (to - from) * k };
 	if (toTarget) {
+		keepTarget(g, t);
 		gfxBlitTexture(g->device, t->texture, scaled, g->native, native, GFX_NEAREST);
 	} else {
 		gfxBlitTexture(g->device, g->native, native, t->texture, scaled, GFX_NEAREST);
@@ -588,64 +685,120 @@ static struct Program* program(struct Glr* g, struct ProgramKey key) {
 
 static void writePixels(struct N64* n, struct Target* t, int from, int to);
 static void storePixels(struct N64* n, struct Target* t, int from, int to, const uint32_t* image);
+static void flushBatch(struct N64* n, struct Glr* g);
+static void markPages(struct N64* n, uint32_t addr, uint32_t len, bool wait);
 
-// A quick state leaves the pictures on the GPU, and its RDRAM is without them. Run-ahead then runs a field
-// and loads it again, and what the GPU gave to RDRAM in that field would be in neither. So it's kept from
-// the save on (only what the GPU had by then), and the load puts it back.
-enum { GIVEN_MOST = 1 << 23 };
+// The corners the HLE has sent ahead of the RDP, at most.
+enum { QUEUE = 1 << 14 };
 
-static void givenBack(struct N64* n, const struct Target* t, int from, int to) {
-	struct Glr* g = n->glr;
-	uint32_t const row = t->width * (t->size == 3 ? 4 : t->size == 1 ? 1 : 2), first = t->addr + (uint32_t) from * row, end = t->addr + (uint32_t) to * row;
-	for (int i = 0; g->quickSaved && i < g->quickCount; ++i) {
-		uint32_t const range[2] = { first > g->quick[i].from ? first : g->quick[i].from, end < g->quick[i].to ? end : g->quick[i].to };
-		if (range[1] <= range[0] || range[1] > n->ramSize) {
-			continue;
+// A quick state (run-ahead's) leaves the pictures on the GPU: its RDRAM is without them, and what the
+// field after it draws into is kept on the GPU as it was (keepTarget, keepDepth) for the load to go back
+// to.
+// The last quick state isn't gone back to any more.
+static void quickDone(struct Glr* g) {
+	for (int i = 0; g->quickSaved && i < TARGETS; ++i) {
+		const struct Target* was = &g->quick.target[i];
+		if (was->packTo > was->packFrom && was->pack != g->target[i].pack) {
+			g->sparePack[i] = was->pack, g->spareSize[i] = was->packSize;
 		}
-		size_t const length = range[1] - range[0], size = g->givenSize + sizeof(range) + length;
-		if (size > g->givenRoom) {
-			uint8_t* const more = size <= GIVEN_MOST ? realloc(g->given, size * 2) : NULL;
-			if (!more) {
-				// No load came: the state wasn't run-ahead's.
-				g->quickSaved = false;
-				return;
-			}
-			g->given = more, g->givenRoom = size * 2;
-		}
-		memcpy(g->given + g->givenSize, n->rdram + range[0], length);
-		memcpy(g->given + g->givenSize + length, range, sizeof(range));
-		g->givenSize = size;
 	}
+	g->quickSaved = false;
 }
 
 void glrQuickSaved(struct N64* n) {
 	struct Glr* g = n->glr;
-	g->quickSaved = true, g->quickClock = n->cycles, g->quickCount = 0, g->givenSize = 0;
+	struct Quick* q = &g->quick;
+	use(g);
+	flushBatch(n, g);
+	endPass(g);
+	quickDone(g);
+	g->quickSaved = true, g->quickClock = n->cycles;
 	for (int i = 0; i < TARGETS; ++i) {
-		const struct Target* t = &g->target[i];
-		uint32_t const row = t->width * (t->size == 3 ? 4 : t->size == 1 ? 1 : 2);
-		if (t->texture && t->dirtyTo > t->dirtyFrom) {
-			g->quick[g->quickCount].from = t->addr + (uint32_t) t->dirtyFrom * row;
-			g->quick[g->quickCount++].to = t->addr + (uint32_t) t->dirtyTo * row;
-		}
-		if (t->texture && t->packTo > t->packFrom) {
-			g->quick[g->quickCount].from = t->addr + (uint32_t) t->packFrom * row;
-			g->quick[g->quickCount++].to = t->addr + (uint32_t) t->packTo * row;
-		}
+		g->keptTarget[i].kept = false;
 	}
+	g->keptDepth.kept = g->keptWords.kept = false;
+	memcpy(q->target, g->target, sizeof(q->target));
+	q->pending = n->rdpPending, q->depth = g->depth != NULL, q->depthClear = g->depthClear;
+	q->zPending = g->zPending, q->zBack = g->zBack, q->chained = g->chained;
+	q->zAddr = g->zAddr, q->zWidth = g->zWidth, q->zBytes = g->zBytes, q->zLo = g->zLo, q->zHi = g->zHi, q->zRows = g->zRows;
+	memcpy(q->zUsed, g->zUsed, sizeof(q->zUsed)), memcpy(q->zUsedWidth, g->zUsedWidth, sizeof(q->zUsedWidth));
+	memcpy(q->zUsedField, g->zUsedField, sizeof(q->zUsedField));
+	q->clock = g->clock, q->stencilRef = g->stencilRef, q->lastDz = g->lastDz;
+	q->queueRead = g->queueRead, q->queueWrite = g->queueWrite;
 }
 
-// The latest first, so that pixels given twice end as they were the first time, nearest to the save.
+// The depth or its words as they were: the texture kept, or its pixels where there's a larger one now.
+static void depthBackTo(struct Glr* g, struct Kept* k, GfxTexture** now) {
+	if (!k->kept) {
+		return;
+	}
+	if (k->width == (int) g->depthWidth && k->height == g->depthRows) {
+		GfxTexture* const old = *now;
+		*now = k->texture, k->texture = old;
+	} else {
+		gfxCopyTexture(g->device, *now, 0, 0, k->texture, 0, 0, k->width, k->height);
+	}
+	k->kept = false;
+}
+
 void glrQuickLoaded(struct N64* n) {
 	struct Glr* g = n->glr;
+	struct Quick* q = &g->quick;
 	if (!g->quickSaved || g->quickClock != n->cycles) {
 		return;
 	}
-	for (size_t at = g->givenSize; at;) {
-		uint32_t range[2];
-		memcpy(range, g->given + at - sizeof(range), sizeof(range));
-		at -= sizeof(range) + (range[1] - range[0]);
-		memcpy(n->rdram + range[0], g->given + at, range[1] - range[0]);
+	use(g);
+	g->batchCount = 0;
+	g->stateSet = false;
+	endPass(g);
+	for (int i = 0; i < TARGETS; ++i) {
+		struct Target *t = &g->target[i], now = *t, *was = &q->target[i];
+		struct Kept* k = &g->keptTarget[i];
+		bool const packed = was->packTo > was->packFrom;
+		bool const held = was->texture && (was->loadedRows || was->dirtyTo > was->dirtyFrom);
+		if (k->kept || (held && now.texture == was->texture) ||
+		    (now.texture && was->texture && !held && now.width == was->width && now.height == was->height && now.scale == was->scale)) {
+			*t = *was;
+			t->texture = now.texture;
+			if (k->kept) {
+				t->texture = k->texture;
+				*k = (struct Kept) { false, now.texture, (int) now.width * now.scale, now.height * now.scale };
+			}
+		} else {
+			// Nothing in it then, or nothing kept (no memory): it fills from RDRAM.
+			t->dirtyFrom = t->dirtyTo = t->loadedRows = t->marked = 0;
+			t->packFrom = t->packTo = was->packFrom = was->packTo = 0;
+			t->given = t->readSince = false;
+		}
+		t->pack = now.pack, t->packSize = now.packSize;
+		if (!packed) {
+			t->packFrom = t->packTo = 0;
+		} else if (now.pack != was->pack) {
+			g->sparePack[i] = now.pack, g->spareSize[i] = now.packSize;
+			t->pack = was->pack, t->packSize = was->packSize;
+		}
+		// (a second load from the same state finds these)
+		was->texture = t->texture;
+		if (t->texture && t->marked) {
+			markPages(n, t->addr, (uint32_t) t->marked * t->width * (t->size == 3 ? 4 : t->size == 1 ? 1 : 2), true);
+		}
+	}
+	n->rdpPending |= q->pending;
+	depthBackTo(g, &g->keptDepth, &g->depth);
+	depthBackTo(g, &g->keptWords, &g->words);
+	// A depth made since starts again at the far plane.
+	g->depthClear = q->depth ? q->depthClear : g->depth != NULL;
+	if (!q->depth && g->words) {
+		gfxClearTexture(g->device, g->words, (const float[4]) { 0xFFFC, 0, 0, 0 });
+	}
+	g->zPending = q->zPending, g->zBack = q->zBack, g->chained = q->chained, g->zMark = true;
+	g->zAddr = q->zAddr, g->zWidth = q->zWidth, g->zBytes = q->zBytes, g->zLo = q->zLo, g->zHi = q->zHi, g->zRows = q->zRows;
+	memcpy(g->zUsed, q->zUsed, sizeof(q->zUsed)), memcpy(g->zUsedWidth, q->zUsedWidth, sizeof(q->zUsedWidth));
+	memcpy(g->zUsedField, q->zUsedField, sizeof(q->zUsedField));
+	g->clock = q->clock, g->stencilRef = q->stencilRef, g->lastDz = q->lastDz;
+	// The corners of the triangles still to come, unless newer ones have taken their places.
+	if (g->queueWrite - q->queueRead <= QUEUE) {
+		g->queueRead = q->queueRead, g->queueWrite = q->queueWrite;
 	}
 }
 
@@ -699,11 +852,10 @@ static void loadPixels(struct N64* n, struct Glr* g, struct Target* t, int from,
 		gfxUploadTexture(g->device, g->native, 0, from, (int) t->width, to - from, out, 0);
 		blitRows(g, t, from, to, true);
 	} else {
+		keepTarget(g, t);
 		gfxUploadTexture(g->device, t->texture, 0, from, (int) t->width, to - from, out, 0);
 	}
 }
-
-static void flushBatch(struct N64* n, struct Glr* g);
 
 // A color image's scale: the Resolution's, or for one wider than 480 pixels (a high-resolution mode)
 // half of it rounded up, so the picture comes out about as large either way, unless every image
@@ -770,9 +922,8 @@ static bool allocate(struct Glr* g, struct Target* t, uint32_t width) {
 	if (g->pass == t) {
 		endPass(g);
 	}
-	gfxDestroyTexture(g->device, t->texture);
-	t->texture = gfxCreateTexture(g->device, &(struct GfxTextureInfo) { (int) width * t->scale, t->height * t->scale, GFX_FORMAT_RGBA8,
-	                                                                     GFX_TEXTURE_TARGET | GFX_TEXTURE_SAMPLED | (g->fetch ? GFX_TEXTURE_FETCHED : 0), 1 });
+	dropTexture(g, t, t->texture);
+	t->texture = gfxCreateTexture(g->device, &(struct GfxTextureInfo) { (int) width * t->scale, t->height * t->scale, GFX_FORMAT_RGBA8, targetUse(g), 1 });
 	return t->texture != NULL;
 }
 
@@ -785,6 +936,7 @@ static void depthSize(struct N64* n, struct Glr* g, uint32_t width, int rows) {
 	}
 	flushBatch(n, g);
 	endPass(g);
+	keepDepth(g, false);
 	uint32_t const w = width > g->depthWidth ? width : g->depthWidth;
 	int const h = rows > g->depthRows ? rows : g->depthRows;
 	GfxTexture* fresh = gfxCreateTexture(g->device, &(struct GfxTextureInfo) { (int) w, h, GFX_FORMAT_DEPTH_STENCIL, GFX_TEXTURE_TARGET, 1 });
@@ -828,7 +980,7 @@ static void grow(struct N64* n, struct Glr* g, struct Target* t, int height) {
 	t->height = height;
 	if (allocate(g, t, t->width)) {
 		gfxCopyTexture(g->device, t->texture, 0, 0, old, 0, 0, w, h);
-		gfxDestroyTexture(g->device, old);
+		dropTexture(g, t, old);
 	} else {
 		t->texture = old, t->height = h / t->scale;
 		return;
@@ -852,6 +1004,7 @@ static bool relayout(struct N64* n, struct Glr* g, struct Target* o, struct Targ
 		grow(n, g, t, (rows + 15) & ~15);
 	}
 	int const params[4] = { (int) o->width, (int) t->width, o->scale, t->scale };
+	keepTarget(g, t);
 	blitInto(g, t->texture, (int) t->width, 0, rows, t->scale, 0, o->texture, params);
 	t->loadedRows = rows > t->loadedRows ? rows : t->loadedRows;
 	t->dirtyFrom = (int) ((uint32_t) o->dirtyFrom * o->width / t->width);
@@ -982,7 +1135,6 @@ static void writePixels(struct N64* n, struct Target* t, int from, int to) {
 		// Copy them out in one pass first, because the mapping may be uncached.
 		memcpy(g->image, pixels, bytes4);
 		storePixels(n, t, from, to, g->image);
-		givenBack(n, t, from, to);
 	}
 }
 
@@ -1252,6 +1404,7 @@ static void colorOf(const struct Color* c, float* out) {
 // the depth when a stencil clear covers the whole buffer.
 static void clearStencil(struct Glr* g) {
 	endPass(g);
+	keepDepth(g, g->depthClear);
 	// The pass covers all of the depth, so it can do the pending depth clear too.
 	struct GfxPass const pass = { .depth = { g->depth, g->depthClear ? GFX_CLEAR : GFX_LOAD, false, { DEPTH_CLEARED, 0 } } };
 	g->depthClear = false;
@@ -1804,7 +1957,6 @@ static void rectangle(struct Glr* g, float x0, float y0, float x1, float y1, flo
 	vertex(g, x0, y1, z, 1, none, s01, t01);
 }
 
-enum { QUEUE = 1 << 14 };
 
 // The corners queued for RDP triangle w, the ones before them dropped (triangles that never came);
 // NULL for a triangle without (from a microcode run on the RSP).
@@ -2123,6 +2275,7 @@ static void wordsUpload(struct N64* n, struct Glr* g, int x0, int y0, int x1, in
 		}
 	}
 	endPass(g);
+	keepDepth(g, false);
 	gfxUploadTexture(g->device, g->words, x0, y0, w, h, words, 0);
 	free(words);
 }
@@ -2162,6 +2315,7 @@ static void depthUpload(struct N64* n, struct Glr* g, int x0, int y0, int x1, in
 	gfxUploadTexture(d, g->zTexture, 0, 0, w, h, depth, 0);
 	free(depth);
 	endPass(g);
+	keepDepth(g, g->depthClear);
 	struct GfxPass const pass = { .depth = { g->depth, g->depthClear ? GFX_CLEAR : GFX_LOAD, false, { DEPTH_CLEARED, 0 } } };
 	g->depthClear = false;
 	gfxBeginPass(d, &pass);
@@ -2870,7 +3024,6 @@ void glrField(struct N64* n) {
 			// Copy them out in one pass first, because the mapping may be uncached.
 			memcpy(g->image, image, (size_t) (t->packTo - t->packFrom) * t->width * 4);
 			storePixels(n, t, t->packFrom, t->packTo, g->image);
-			givenBack(n, t, t->packFrom, t->packTo);
 			t->given = false;
 		}
 		t->packFrom = t->packTo = 0;
@@ -2883,6 +3036,11 @@ void glrField(struct N64* n) {
 		t->readSince = false;
 		flushBatch(n, g);
 		size_t const size = (size_t) t->width * (size_t) (t->dirtyTo - t->dirtyFrom) * 4;
+		const struct Target* was = &g->quick.target[i];
+		if (g->quickSaved && was->packTo > was->packFrom && t->pack == was->pack) {
+			t->pack = g->sparePack[i], t->packSize = g->spareSize[i];
+			g->sparePack[i] = NULL, g->spareSize[i] = 0;
+		}
 		if (size > t->packSize) {
 			gfxDestroyReadback(g->device, t->pack);
 			t->pack = gfxCreateReadback(g->device, size);
@@ -3292,6 +3450,7 @@ void glrStateLoaded(struct Glr* g) {
 // RDRAM again. The programs stay, so nothing compiles again.
 void glrStateReplaced(struct Glr* g) {
 	glrStateLoaded(g);
+	quickDone(g);
 	g->zWidth = 0, g->zPending = false;
 	g->batchCount = 0;
 	g->stateSet = false;
@@ -3379,15 +3538,20 @@ void glrDestroy(struct Glr* g) {
 	if (d) {
 		use(g);
 		endPass(g);
+		quickDone(g);
 		for (int i = 0; i < TARGETS; ++i) {
 			gfxDestroyTexture(d, g->target[i].texture);
+			gfxDestroyTexture(d, g->keptTarget[i].texture);
 			gfxDestroyReadback(d, g->target[i].pack);
+			gfxDestroyReadback(d, g->sparePack[i]);
 		}
 		for (int i = 0; i < TEXTURES; ++i) {
 			gfxDestroyTexture(d, g->textures[i].texture);
 		}
 		gfxDestroyTexture(d, g->depth);
 		gfxDestroyTexture(d, g->words);
+		gfxDestroyTexture(d, g->keptDepth.texture);
+		gfxDestroyTexture(d, g->keptWords.texture);
 		gfxDestroyTexture(d, g->native);
 		gfxDestroyTexture(d, g->gammaTexture);
 		gfxDestroyTexture(d, g->zTexture);
@@ -3409,6 +3573,5 @@ void glrDestroy(struct Glr* g) {
 	free(g->batch);
 	free(g->image);
 	free(g->queue);
-	free(g->given);
 	free(g);
 }

@@ -503,7 +503,8 @@ static const char* settings(const char* name) {
 		return arqCacheDirectory(environment, "arqN64");
 	}
 	if (!strcmp(name, "N64_SLICE")) {
-		return highLevel() ? "8192" : "1024";
+		// How far the CPU runs ahead of the RSP: the further, the faster and the looser.
+		return highLevel() ? "8192" : !strcmp(accuracy(), "mle") ? "4096" : "1024";
 	}
 	if (!strcmp(name, "N64_JIT") || !strcmp(name, "N64_RSPJIT")) {
 		return "1";
