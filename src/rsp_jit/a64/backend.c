@@ -7,6 +7,7 @@
 
 #include <stddef.h>
 #include <sys/mman.h>
+#include "codemem.h"
 
 // AArch64 code for blocks of RSP instructions, as rsp_jit/x64/backend.c does it, but with every
 // instruction's timing compiled in (the first one's pairing checked against lastDesc); scalar instructions and DMEM loads and stores
@@ -1098,14 +1099,18 @@ static uint8_t* arenaGet(struct N64* n) {
 	if (n->rspArena) {
 		return n->rspArena;
 	}
-	void* p = mmap(NULL, ARENA_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	void* p = mmap(NULL, ARENA_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, CODEMEM_FLAGS, -1, 0);
 	if (p == MAP_FAILED) {
+#ifdef __APPLE__
+		n->useRspJit = false;
+#endif
 		return NULL;
 	}
 	n->rspArena = p;
 	n->rspUsed = SHARED_SIZE;
 	// rspJitEnter(n, code, limit), and the way back out.
 	struct Emitter e = { p, p, (uint8_t*) p + SHARED_SIZE };
+	codeMemWrite();
 	aPush(&e, 29, 30, 96);
 	aStp(&e, 19, 20, 16);
 	aStp(&e, 21, 22, 32);
@@ -1127,7 +1132,8 @@ static uint8_t* arenaGet(struct N64* n) {
 	aLdp(&e, 27, 28, 80);
 	aPop(&e, 29, 30, 96);
 	aRet(&e);
-	__builtin___clear_cache((char*) p, (char*) e.p);
+	codeMemFlush((char*) p, (char*) e.p);
+	codeMemRun();
 	n->rspEnter = (void (*)(struct N64*, void*, uint64_t)) p;
 	return p;
 }
@@ -1202,6 +1208,7 @@ void* rspCompile(struct N64* n, const uint8_t* ops, uint32_t count, uint32_t sta
 	j->exitCount = 0;
 	struct Emitter* e = &j->e;
 	j->leave = e->p;
+	codeMemWrite();
 	aB(e, n->rspLeave);
 	uint8_t* entry = e->p;
 
@@ -1307,9 +1314,11 @@ void* rspCompile(struct N64* n, const uint8_t* ops, uint32_t count, uint32_t sta
 		}
 	}
 	if (e->p > e->end) {
+		codeMemRun();
 		return NULL;
 	}
-	__builtin___clear_cache((char*) begin, (char*) e->p);
+	codeMemFlush((char*) begin, (char*) e->p);
+	codeMemRun();
 	n->rspUsed += (size_t) (e->p - begin + 15) & ~(size_t) 15;
 	return entry;
 }

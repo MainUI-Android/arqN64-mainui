@@ -11,20 +11,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef __APPLE__
-#include <sys/mman.h>
-
-// Whether the host gives memory to run code from: macOS refuses it on Apple Silicon as the recompilers ask for it.
-static bool codeMemGiven(void) {
-	void* p = mmap(NULL, 1 << 16, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-	if (p == MAP_FAILED) {
-		return false;
-	}
-	munmap(p, 1 << 16);
-	return true;
-}
-#endif
-
 struct N64* n64Create(void) {
 	static bool tables;
 	if (!tables) {
@@ -259,12 +245,6 @@ static void start(struct N64* n) {
 	const char* rspJit = setting(n, "N64_RSPJIT");
 	n->useJit = n->slice && jit && jit[0] == '1';
 	n->useRspJit = rspJit && rspJit[0] == '1';
-#ifdef __APPLE__
-	// The interpreters run the machine where the recompilers would get no memory.
-	if (!codeMemGiven()) {
-		n->useJit = n->useRspJit = false;
-	}
-#endif
 #endif
 	// Without the recompiler, blocks run by the interpreter's faster loop (cpuPlainRun).
 	n->useBlocks = n->useJit || (n->slice && (blocks ? blocks[0] == '1' : true));

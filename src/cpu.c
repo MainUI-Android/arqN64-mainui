@@ -2135,7 +2135,7 @@ static bool freeAfter(struct N64* n, uint32_t op, const struct FreeAccess* a) {
 	return true;
 }
 
-bool cpuJitStep(struct N64* n, uint32_t op) {
+static inline __attribute__((always_inline)) bool jitStep(struct N64* n, uint32_t op, bool anyCode) {
 	struct CPU* c = &n->cpu;
 	uint64_t pc = c->pc;
 	uint32_t gen = n->blockGen, code = n->codeGen;
@@ -2157,8 +2157,27 @@ bool cpuJitStep(struct N64* n, uint32_t op) {
 	bool icache = op >> 26 == 0x2F && ((op >> 16) & 3) == 0;
 	// Status.CU1 or FR changed: the FPU code after it is compiled for the old mode.
 	bool fpuMode = (c->cop0[CP0_STATUS] ^ status) & (1u << 29 | 1u << 26);
-	return c->pc != pc || n->blockGen != gen || n->codeGen != code || interruptPending(n) || timer || icache || fpuMode ||
+	return c->pc != pc || n->blockGen != gen || (anyCode && n->codeGen != code) || interruptPending(n) || timer || icache || fpuMode ||
 	       !cpuPlainMode(n);
+}
+
+bool cpuJitStep(struct N64* n, uint32_t op) {
+	return jitStep(n, op, true);
+}
+
+// The fast CPU looks for events at a block's end only, so a store that throws blocks away stops the code only when
+// it wrote to the block it's in. What other blocks there are depends on what ran before, and a state loaded
+// (run-ahead) would go on at other cycles than without.
+bool cpuJitStore(struct N64* n, uint32_t op, uint32_t paddr, uint32_t count) {
+	uint32_t const code = n->codeGen;
+	n->ownAt = paddr, n->ownEnd = paddr + 4 * count, n->ownHit = false;
+	bool const stop = jitStep(n, op, false) || n->ownHit;
+	n->ownEnd = 0;
+	if (!stop && n->codeGen != code) {
+		// It goes on though its page's blocks may be gone, itself among them: its words are still to be seen.
+		blocksMark(n, paddr, count);
+	}
+	return stop;
 }
 
 // The page instructions were last fetched from, which maps the same while the mode and the address

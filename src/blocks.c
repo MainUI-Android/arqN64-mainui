@@ -182,6 +182,14 @@ void blocksInvalidatePage(struct N64* n, uint32_t page) {
 	++n->codeGen;
 }
 
+void blocksMark(struct N64* n, uint32_t paddr, uint32_t count) {
+	n->pageFlags[paddr >> 12] |= PAGE_CODE;
+	n->pageFlags[(paddr + 4 * (count - 1)) >> 12] |= PAGE_CODE;
+	for (uint32_t w = paddr >> 2; w < (paddr >> 2) + count; ++w) {
+		n->codeWords[w >> 3] |= (uint8_t) (1 << (w & 7));
+	}
+}
+
 void blocksFree(struct N64* n) {
 	for (uint32_t p = 0; p < (RDRAM_SIZE >> 12); ++p) {
 		if (n->blockPage[p]) {
@@ -614,11 +622,7 @@ void blocksRun(struct N64* n) {
 					continue;
 				}
 				t[(paddr >> 2) & (PAGE_WORDS - 1)] = b;
-				n->pageFlags[page] |= PAGE_CODE;
-				n->pageFlags[(paddr + 4 * (b->count - 1)) >> 12] |= PAGE_CODE;
-				for (uint32_t w = paddr >> 2; w < (paddr >> 2) + b->count; ++w) {
-					n->codeWords[w >> 3] |= (uint8_t) (1 << (w & 7));
-				}
+				blocksMark(n, paddr, b->count);
 			}
 		}
 		if (b->code) {

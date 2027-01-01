@@ -7,6 +7,7 @@
 
 #include <stddef.h>
 #include <sys/mman.h>
+#include "codemem.h"
 
 // x86-64 code for blocks of RSP instructions, each instruction's timing compiled in (the first one's
 // pairing checked against lastDesc). Scalar instructions, DMEM loads and stores and most of the vector unit run
@@ -1188,8 +1189,11 @@ static uint8_t* arenaGet(struct N64* n) {
 	if (n->rspArena) {
 		return n->rspArena;
 	}
-	void* p = mmap(NULL, ARENA_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	void* p = mmap(NULL, ARENA_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, CODEMEM_FLAGS, -1, 0);
 	if (p == MAP_FAILED) {
+#ifdef __APPLE__
+		n->useRspJit = false;
+#endif
 		return NULL;
 	}
 	n->rspArena = p;

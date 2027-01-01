@@ -27,6 +27,7 @@ enum { IDLE, RUN, ASK, QUIT };
 enum { SPIN = 4000 };
 
 struct RspThread {
+	struct N64* machine;
 	pthread_t thread;
 	pthread_mutex_t lock;
 	pthread_cond_t wake, done;
@@ -52,6 +53,14 @@ struct RspThread {
 	size_t* flushes;
 	size_t flushCount, flushSpace, hleFlush, hleFed;
 	bool hleReady;
+	// A graphics task under way at the last quick state, for its load.
+	struct {
+		bool job;
+		uint64_t start, span;
+		uint64_t* words;
+		size_t* flushes;
+		size_t wordCount, wordSpace, flushCount, flushSpace, flush, fed;
+	} quick;
 };
 
 static void hleSlice(struct N64*, struct RspThread*);
@@ -96,8 +105,9 @@ static int await(struct RspThread* t, int from, atomic_bool* sleeper) {
 }
 
 static void* run(void* arg) {
-	struct N64* n = arg;
-	struct RspThread* t = n->rspThread;
+	// (not found through the machine: a state may be loaded into it before the thread first runs)
+	struct RspThread* t = arg;
+	struct N64* n = t->machine;
 	onThread = true;
 	while (await(t, IDLE, &t->sleeping) == RUN) {
 		if (atomic_load(&t->hleJob)) {
@@ -120,8 +130,9 @@ void rspThreadStart(struct N64* n) {
 	pthread_mutex_init(&t->lock, NULL);
 	pthread_cond_init(&t->wake, NULL);
 	pthread_cond_init(&t->done, NULL);
+	t->machine = n;
 	n->rspThread = t;
-	if (pthread_create(&t->thread, NULL, run, n)) {
+	if (pthread_create(&t->thread, NULL, run, t)) {
 		n->rspThread = NULL;
 		free(t);
 	}
@@ -141,6 +152,8 @@ void rspThreadStop(struct N64* n) {
 	pthread_cond_destroy(&t->done);
 	free(t->words);
 	free(t->flushes);
+	free(t->quick.words);
+	free(t->quick.flushes);
 	free(t);
 	n->rspThread = NULL;
 }
@@ -286,6 +299,43 @@ void rspThreadHleGood(struct N64* n, uint32_t ucode) {
 	}
 }
 
+// The microcodes that may run on the thread and its last task's time, in a save state: they decide
+// where a task runs and when it ends, so a machine just started needs them to go on the same.
+struct Saved {
+	uint64_t lastSpan;
+	uint32_t ucodes[16];
+	uint32_t count;
+	// Where a state from before this was saved has zeros, or the activity counts.
+	uint32_t mark;
+};
+enum { SAVED_MARK = 0x54505352 };
+_Static_assert(sizeof(struct Saved) == RSP_THREAD_SAVED, "what a state has room for");
+
+void rspThreadStateGet(const struct N64* n, void* saved) {
+	const struct RspThread* t = n->rspThread;
+	struct Saved s = { 0 };
+	if (t) {
+		s.lastSpan = t->lastSpan, s.count = (uint32_t) t->hleUcodeCount, s.mark = SAVED_MARK;
+		memcpy(s.ucodes, t->hleUcodes, sizeof(s.ucodes));
+	}
+	memcpy(saved, &s, sizeof(s));
+}
+
+void rspThreadStateLoad(struct N64* n, const void* saved) {
+	struct RspThread* t = n->rspThread;
+	if (!t) {
+		return;
+	}
+	struct Saved s;
+	memcpy(&s, saved, sizeof(s));
+	// (a state can come from a file or a netplay host)
+	if (s.mark != SAVED_MARK || s.count > 16) {
+		s = (struct Saved) { 0 };
+	}
+	t->lastSpan = s.lastSpan, t->hleUcodeCount = (int) s.count;
+	memcpy(t->hleUcodes, s.ucodes, sizeof(t->hleUcodes));
+}
+
 // The graphics task just started, on the thread when its microcode may run there: true then, and
 // the main thread looks at it again at hleDoneAt (an estimate from the last one's time).
 bool rspThreadHleStart(struct N64* n, uint32_t ucode) {
@@ -364,6 +414,75 @@ void rspThreadHleJoin(struct N64* n) {
 	if (n->sp.hleDoneAt > n->cycles) {
 		n64Event(n, n->sp.hleDoneAt);
 	}
+}
+
+// Before a state is loaded: commands of a graphics task that ran on the thread may still be here for the
+// RDP. They go with the machine the task ran in.
+void rspThreadDrop(struct N64* n) {
+	struct RspThread* t = n->rspThread;
+	while (await(t, RUN, &t->waiting) == ASK) {
+		answer(n, t);
+	}
+	atomic_store(&t->hleJob, false);
+	t->interruptCount = 0;
+	t->wordCount = t->flushCount = 0;
+	glrQueueClear(n);
+}
+
+// Before a quick state (run-ahead's), which is loaded into this machine only: a graphics task under way stays as
+// it is, the commands the RDP hasn't had yet kept here. Ending it at the save, as other states need, would have
+// the machine draw them early, and go on otherwise than without the save. False when there's no memory for them.
+bool rspThreadQuickSave(struct N64* n) {
+	struct RspThread* t = n->rspThread;
+	t->quick.job = false;
+	if (!atomic_load(&t->hleJob) || !hleReady(n, t)) {
+		return true;
+	}
+	if (t->quick.wordSpace < t->wordCount) {
+		uint64_t* more = realloc(t->quick.words, t->wordSpace * sizeof(*more));
+		if (!more) {
+			return false;
+		}
+		t->quick.words = more, t->quick.wordSpace = t->wordSpace;
+	}
+	if (t->quick.flushSpace < t->flushCount) {
+		size_t* more = realloc(t->quick.flushes, t->flushSpace * sizeof(*more));
+		if (!more) {
+			return false;
+		}
+		t->quick.flushes = more, t->quick.flushSpace = t->flushSpace;
+	}
+	if (t->wordCount > t->hleFed) {
+		memcpy(t->quick.words + t->hleFed, t->words + t->hleFed, (t->wordCount - t->hleFed) * sizeof(*t->words));
+	}
+	if (t->flushCount) {
+		memcpy(t->quick.flushes, t->flushes, t->flushCount * sizeof(*t->flushes));
+	}
+	t->quick.start = t->hleStart, t->quick.span = t->hleSpan;
+	t->quick.wordCount = t->wordCount, t->quick.flushCount = t->flushCount;
+	t->quick.flush = t->hleFlush, t->quick.fed = t->hleFed;
+	t->quick.job = true;
+	return true;
+}
+
+// After rspThreadDrop and rspThreadStateLoad: the task goes on from there.
+void rspThreadQuickLoad(struct N64* n) {
+	struct RspThread* t = n->rspThread;
+	if (!t->quick.job) {
+		return;
+	}
+	// (the thread's own lists only grow, so these fit)
+	if (t->quick.wordCount > t->quick.fed) {
+		memcpy(t->words + t->quick.fed, t->quick.words + t->quick.fed, (t->quick.wordCount - t->quick.fed) * sizeof(*t->words));
+	}
+	if (t->quick.flushCount) {
+		memcpy(t->flushes, t->quick.flushes, t->quick.flushCount * sizeof(*t->flushes));
+	}
+	t->hleStart = t->quick.start, t->hleSpan = t->quick.span;
+	t->wordCount = t->quick.wordCount, t->flushCount = t->quick.flushCount;
+	t->hleFlush = t->quick.flush, t->hleFed = t->quick.fed;
+	t->hleReady = true;
+	atomic_store(&t->hleJob, true);
 }
 
 // Each slice, the commands of the task's time so far.

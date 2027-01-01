@@ -210,7 +210,9 @@ bool n64StateSave(struct N64* n, void* data, size_t size, bool quick) {
 		return false;
 	}
 	if (n->rspThread) {
-		rspThreadHleJoin(n);
+		if (!quick || !rspThreadQuickSave(n)) {
+			rspThreadHleJoin(n);
+		}
 		rspThreadJoin(n);
 	}
 	// What the renderers and the GPU drew goes to RDRAM first.
@@ -238,6 +240,9 @@ bool n64StateSave(struct N64* n, void* data, size_t size, bool quick) {
 	put(&at, (const uint8_t*) n + from, sizeof(*n) - from);
 	uint8_t* const machine = at - machineSize();
 	blankRunning(machine);
+	// What the RSP's thread keeps goes where the activity counts were, so states keep their size.
+	_Static_assert(RSP_THREAD_SAVED <= sizeof(n->stats), "room for the RSP's thread");
+	rspThreadStateGet(n, machine + inMachine(offsetof(struct N64, stats)));
 	// Without the D-cache's data kept (mle and hle, where RDRAM has it), what the lines hold isn't
 	// used, and a load to lle fills them from RDRAM (cpuCachesFromState).
 	if (n->compat || n->fast) {
@@ -361,6 +366,9 @@ bool n64StateLoad(struct N64* n, const void* data, size_t size, bool quick) {
 	if (!was) {
 		return false;
 	}
+	if (n->rspThread) {
+		rspThreadDrop(n);
+	}
 	bool const keepGl = quick && n->glr;
 	struct GlrOwned* owned = n->glr && !keepGl && n->rdpPending && n->ramSize == h.ram ? malloc(sizeof(*owned) + h.ram / 8) : NULL;
 	if (owned) {
@@ -454,6 +462,12 @@ bool n64StateLoad(struct N64* n, const void* data, size_t size, bool quick) {
 	n->saveDirty = true;
 	n->vpageFillCount = sameRam ? was->vpageFillCount : VPAGE_FILLED + 1;
 	free(was);
+	// (nothing in a state from before this was saved: each microcode's first task runs beside the CPU
+	// again, as in a machine just started)
+	rspThreadStateLoad(n, machine + inMachine(offsetof(struct N64, stats)));
+	if (quick && n->rspThread) {
+		rspThreadQuickLoad(n);
+	}
 	fpuHostRound(&n->cpu, (int) (n->cpu.fcr31 & 3));
 	if (!sameTlb) {
 		cpuTlbChanged(n);

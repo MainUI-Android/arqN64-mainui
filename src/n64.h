@@ -627,6 +627,9 @@ struct N64 {
 	// Counts the times the I-cache's lines may have come to hold something else than RDRAM with no fill and no
 	// write to RDRAM: a tag stored by hand, a state loaded. And every change of a line's tag.
 	uint32_t linesGen, tagsGen;
+	// The words of the compiled block a store is made from (cpuJitStore), and whether it wrote to them.
+	uint32_t ownAt, ownEnd;
+	bool ownHit;
 };
 
 // n64.c
@@ -720,6 +723,8 @@ void cpuStep(struct N64*);
 void cpuStepOp(struct N64*, uint32_t op, uint32_t paddr);
 bool cpuJitReady(struct N64*);
 bool cpuJitStep(struct N64*, uint32_t op);
+// The same for a store from the block of count instructions at paddr, with the fast CPU.
+bool cpuJitStore(struct N64*, uint32_t op, uint32_t paddr, uint32_t count);
 void cpuException(struct N64*, int code, int coprocessor);
 void cpuCheckInterrupts(struct N64*);
 uint32_t cpuCount(struct N64*);
@@ -800,6 +805,8 @@ void blocksRun(struct N64*);
 void blocksFree(struct N64*);
 void perfMapAdd(const void* code, size_t size, const char* kind, uint32_t address);
 void blocksInvalidatePage(struct N64*, uint32_t page);
+// Notes that a block holds the count words at paddr.
+void blocksMark(struct N64*, uint32_t paddr, uint32_t count);
 void idleLoad(struct N64*, uint32_t paddr, int size, uint64_t value);
 void idleStore(struct N64*, uint32_t paddr, int size, uint64_t value);
 // The CPU's recompiler (jit/<arch>/backend.c): its code memory freed.
@@ -874,6 +881,8 @@ static inline void n64RdramWrite(struct N64* n, uint32_t addr, uint32_t len) {
 			rdpWaitFor(n, addr, len);
 		}
 		if ((n->pageFlags[p] & PAGE_CODE) && n64HoldsCode(n, p, addr, len)) {
+			uint32_t const at = addr & (RDRAM_SIZE - 1);
+			n->ownHit |= at < n->ownEnd && at + len > n->ownAt;
 			blocksInvalidatePage(n, p);
 		}
 		if (p == last) {
@@ -922,6 +931,15 @@ bool rspThreadHleStart(struct N64*, uint32_t ucode);
 bool rspThreadHleBusy(struct N64*);
 void rspThreadHleSpan(struct N64*, uint64_t span);
 void rspThreadHleJoin(struct N64*);
+// What the thread is at, waited for and thrown away: another state is about to take the machine.
+void rspThreadDrop(struct N64*);
+// The graphics task under way there, kept for a quick state and back.
+bool rspThreadQuickSave(struct N64*);
+void rspThreadQuickLoad(struct N64*);
+// What the thread keeps for a save state, RSP_THREAD_SAVED bytes, and back (zeros for nothing).
+enum { RSP_THREAD_SAVED = 80 };
+void rspThreadStateGet(const struct N64*, void* saved);
+void rspThreadStateLoad(struct N64*, const void* saved);
 bool rspThreadQueue(struct N64*, const uint64_t* words, size_t count);
 void hleThreadFeed(struct N64*, const uint64_t* words, const size_t* flushes, size_t flushCount, size_t* flush, size_t* fed, size_t upTo, uint64_t end);
 static inline void n64Event(struct N64* n, uint64_t at) {
